@@ -12,7 +12,8 @@
 
 ## Global Constraints
 
-- Node.js 22+ (`.nvmrc` = `22`, `package.json` `engines.node` = `>=22`); npm only.
+- Brand: **Solid Octo Umbrella** (`solid-octo-umbrella`); use the full display name in page titles and headings. Protocol values (`site-scan-verify=`, `vscan_session`, `/.well-known/site-scan-verify.txt`) do not change.
+- Node.js 22+ (`.nvmrc` = `22`, `package.json` `name` = `solid-octo-umbrella`, `engines.node` = `>=22`); npm only.
 - One Next.js service; no Redis, cron, queues, or paid services. Database access uses the Neon HTTP driver; never read env or open a DB connection at module import, so `npm run build` works without a live database.
 - Config comes from `DATABASE_URL` (postgres URL) and `APP_SECRET` (at least 32 characters). Never commit a real `.env*` file; commit `.env.example` only.
 - Pending verification TTL 24 h; verified session TTL 30 days; verification file path `/.well-known/site-scan-verify.txt`; file content `site-scan-verify=<token>`; body limit 1 KB; HTTP 200 only; no redirects.
@@ -101,7 +102,7 @@ npm install drizzle-orm @neondatabase/serverless zod ipaddr.js
 npm install -D drizzle-kit tsx vitest @vitejs/plugin-react jsdom @testing-library/react @testing-library/jest-dom @testing-library/user-event @types/ipaddr.js
 ```
 
-Set `"engines": { "node": ">=22" }` in `package.json`; add scripts `"typecheck": "tsc --noEmit"`, `"test": "vitest run"`, `"test:watch": "vitest"`, `"db:generate": "drizzle-kit generate"`, `"db:migrate": "tsx src/db/migrate.ts"`. Create `.nvmrc` containing `22`. Fix `.gitignore`: ensure `.env*` is ignored with `!.env.example` after it, plus `.next`, `node_modules`, `coverage`, `test-results`, `playwright-report`, `_scaffold`. Create `.env.example`:
+Set `"name": "solid-octo-umbrella"` and `"engines": { "node": ">=22" }` in `package.json`; add scripts `"typecheck": "tsc --noEmit"`, `"test": "vitest run"`, `"test:watch": "vitest"`, `"db:generate": "drizzle-kit generate"`, `"db:migrate": "tsx src/db/migrate.ts"`. Create `.nvmrc` containing `22`. Fix `.gitignore`: ensure `.env*` is ignored with `!.env.example` after it, plus `.next`, `node_modules`, `coverage`, `test-results`, `playwright-report`, `_scaffold`. Create `.env.example`:
 
 ```dotenv
 DATABASE_URL=postgresql://user:password@ep-example.region.aws.neon.tech/neondb?sslmode=require
@@ -228,7 +229,7 @@ Run: `npm test -- tests/lib/ip.test.ts tests/lib/origin.test.ts tests/lib/crypto
 - Test: `tests/lib/safe-fetch.test.ts`
 
 **Interfaces:**
-- Produces: `SafeFetchError` with `code: SafeFetchErrorCode` (`'invalid_url' | 'blocked_address' | 'dns_error' | 'timeout' | 'network_error' | 'tls_error' | 'too_many_redirects' | 'cross_origin_redirect' | 'response_too_large'`); `type SafeFetcher = (url: string, options: SafeFetchOptions) => Promise<SafeFetchResult>`; `createSafeFetcher(deps?: { resolver?: DnsResolver; transport?: SafeTransport }): SafeFetcher`; `SCANNER_USER_AGENT`.
+- Produces: `SafeFetchError` with `code: SafeFetchErrorCode` (`'invalid_url' | 'blocked_address' | 'dns_error' | 'timeout' | 'network_error' | 'tls_error' | 'too_many_redirects' | 'cross_origin_redirect' | 'response_too_large'`); `type SafeFetcher = (url: string, options: SafeFetchOptions) => Promise<SafeFetchResult>`; `createSafeFetcher(deps?: { resolver?: DnsResolver; transport?: SafeTransport }): SafeFetcher`; `SCANNER_USER_AGENT = 'SolidOctoUmbrellaBot/0.1 (authorized ownership verification)'`.
 - `SafeFetchOptions = { maxBytes: number; method?: 'GET' | 'HEAD'; headers?: Record<string, string>; timeoutMs?: number; connectTimeoutMs?: number; redirect?: 'manual' | 'follow'; maxRedirects?: number }` (defaults: GET, 10 000 ms, 5 000 ms, `'manual'`, 5).
 - `SafeFetchResult = { status: number; headers: IncomingHttpHeaders; body: Buffer; url: string; truncated: false }`.
 - `type DnsResolver = (hostname: string) => Promise<string[]>`; production default uses `node:dns/promises` `lookup(hostname, { all: true, verbatim: true })`, mapping to addresses. `SafeTransport = (target: URL, options: https.RequestOptions, onResponse: (res: IncomingMessage) => void) => ClientRequest`; production default calls `https.request` for `https:` and `http.request` for `http:`.
@@ -602,8 +603,8 @@ Run: `npm test -- tests/ui/components.test.tsx tests/app/privacy.test.ts` — Ex
 - [ ] **Step 3: Implement UI**
 
 - Design tone: plain, calm, mobile-friendly Tailwind utilities; no hacker imagery. One `<h1>` per page; labelled inputs; visible focus rings; status text in an `aria-live="polite"` region; buttons disabled while a request is pending.
-- `metadata.ts`: `export const rootMetadata: Metadata = { title: 'Site Scan — verify your website', description: 'Prove you own a website before running a safe, authorized security check.', robots: { index: false, follow: false } }`. `layout.tsx`: `export const metadata = rootMetadata;` and keep scaffold font/globals setup. `next.config.ts`: `async headers()` returning `source: '/(.*)'` with `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`.
-- Home (`page.tsx`): heading, one-sentence purpose, short authorized-use line (“Only enter a site you own or have written permission to test.”), `HomeForm`, and compact “What it checks” / “What it never does” lists (headers and HTTPS; owned verification; no exploitation, brute force, or data extraction).
+- `metadata.ts`: `export const rootMetadata: Metadata = { title: 'Solid Octo Umbrella — verify your website', description: 'Prove you own a website before running a safe, authorized security check.', robots: { index: false, follow: false } }`. `layout.tsx`: `export const metadata = rootMetadata;` and keep scaffold font/globals setup. `next.config.ts`: `async headers()` returning `source: '/(.*)'` with `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`.
+- Home (`page.tsx`): `Solid Octo Umbrella` heading, one-sentence purpose, short authorized-use line (“Only enter a site you own or have written permission to test.”), `HomeForm`, and compact “What it checks” / “What it never does” lists (headers and HTTPS; owned verification; no exploitation, brute force, or data extraction).
 - `HomeForm`: text input labelled “Website address”, placeholder `example.com`, submit button with pending state; on submit POST `{ url }`; on 201/200 pending/verified navigate to `/verify/<id>`; on error show `body.message` (fallback “Something went wrong. Check the address and try again.”); on network failure show “We couldn't reach the scanner. Please try again.”.
 - `VerifyPanel` pending state: `origin`, `<code>/.well-known/site-scan-verify.txt</code>`, `<pre>` with `fileContent`, Copy button (`navigator.clipboard.writeText`; state “Copied”), framework hints (“Next.js/Vite: put the file in `public/.well-known/`”, “Static host: create `.well-known/` at the site root”), “It must return HTTP 200 and must not redirect.”, expiry date, **Verify** button, **Start over** button. Check errors: read `CheckVerificationResponse` or `ApiErrorBody`; show `message` and retry hint when 429/503; 409 shows “A check is already running. Wait a few seconds and try again.”; 404/410 show the server message or a reload prompt. Start over sends `{ url: verification.origin, startOver: true }`; on `status:'pending'` with a new id call `router.push('/verify/' + id)` and `router.refresh()`.
 - Verified state: “Ownership verified” heading, origin, “Verified until <date>”, and a note that scanning starts in the next milestone. No scan button yet.

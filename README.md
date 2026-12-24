@@ -1,4 +1,4 @@
-# Site Vulnerability Scanner (working title)
+# Solid Octo Umbrella
 
 An authorized, non-destructive website vulnerability scanner for developers who build websites but are not security experts. A user enters a public website address, proves they control it, and gets a plain-language, prioritized report of common weaknesses and how to fix them.
 
