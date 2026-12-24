@@ -1,26 +1,78 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  color-scheme: light dark;
+  --paper: #f3f6f4;
+  --surface: #ffffff;
+  --surface-muted: #eef3f1;
+  --ink: #13201f;
+  --ink-muted: #4a5b59;
+  --line: #d5dfdc;
+  --line-strong: #7b918c;
+  --accent: #0e5c54;
+  --accent-strong: #0a4640;
+  --accent-contrast: #ffffff;
+  --accent-soft: #e2f0ec;
+  --danger-ink: #8a2b2b;
+  --danger-surface: #fbefee;
+  --danger-line: #ecc9c6;
+  --focus: #0e5c54;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    --paper: #0b1413;
+    --surface: #11201e;
+    --surface-muted: #162725;
+    --ink: #e6efec;
+    --ink-muted: #a6b8b4;
+    --line: #263b37;
+    --line-strong: #5d7a74;
+    --accent: #7fd3c4;
+    --accent-strong: #a3e2d7;
+    --accent-contrast: #06201c;
+    --accent-soft: #12312c;
+    --danger-ink: #f1b3ad;
+    --danger-surface: #2c1817;
+    --danger-line: #533029;
+    --focus: #7fd3c4;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+@theme inline {
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-surface-muted: var(--surface-muted);
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-accent-contrast: var(--accent-contrast);
+  --color-accent-soft: var(--accent-soft);
+  --color-danger-ink: var(--danger-ink);
+  --color-danger-surface: var(--danger-surface);
+  --color-danger-line: var(--danger-line);
+  --color-focus: var(--focus);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+@layer base {
+  body {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  }
+
+  ::selection {
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
 }
