@@ -102,7 +102,7 @@ npm install drizzle-orm @neondatabase/serverless zod ipaddr.js
 npm install -D drizzle-kit tsx vitest @vitejs/plugin-react jsdom @testing-library/react @testing-library/jest-dom @testing-library/user-event @types/ipaddr.js
 ```
 
-Set `"name": "solid-octo-umbrella"` and `"engines": { "node": ">=22" }` in `package.json`; add scripts `"typecheck": "tsc --noEmit"`, `"test": "vitest run"`, `"test:watch": "vitest"`, `"db:generate": "drizzle-kit generate"`, `"db:migrate": "tsx src/db/migrate.ts"`. Create `.nvmrc` containing `22`. Fix `.gitignore`: ensure `.env*` is ignored with `!.env.example` after it, plus `.next`, `node_modules`, `coverage`, `test-results`, `playwright-report`, `_scaffold`. Create `.env.example`:
+Set `"name": "solid-octo-umbrella"` and `"engines": { "node": ">=22" }` in `package.json`; add scripts `"typecheck": "next typegen && tsc --noEmit"`, `"test": "vitest run"`, `"test:watch": "vitest"`, `"db:generate": "drizzle-kit generate"`, `"db:migrate": "tsx src/db/migrate.ts"`. Create `.nvmrc` containing `22`. Fix `.gitignore`: ensure `.env*` is ignored with `!.env.example` after it, plus `.next`, `node_modules`, `coverage`, `test-results`, `playwright-report`, `_scaffold`. Create `.env.example`:
 
 ```dotenv
 DATABASE_URL=postgresql://user:password@ep-example.region.aws.neon.tech/neondb?sslmode=require
