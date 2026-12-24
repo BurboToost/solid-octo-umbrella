@@ -172,9 +172,62 @@ function parseFetchUrl(raw: string): URL {
   }
 }
 
+function resolveWithinTimeout(
+  resolver: DnsResolver,
+  hostname: string,
+  timeoutMs: number,
+): Promise<string[]> {
+  return new Promise<string[]>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (action: () => void) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      action();
+    };
+
+    if (timeoutMs <= 0) {
+      settled = true;
+      reject(new SafeFetchError('timeout'));
+      return;
+    }
+
+    timer = setTimeout(() => {
+      finish(() => reject(new SafeFetchError('timeout')));
+    }, timeoutMs);
+
+    let pending: Promise<string[]>;
+    try {
+      pending = Promise.resolve(resolver(hostname));
+    } catch {
+      finish(() => reject(new SafeFetchError('dns_error')));
+      return;
+    }
+
+    // Attach handlers immediately so a resolver that settles after the timeout
+    // is ignored without becoming an unhandled rejection.
+    pending.then(
+      (addresses) => {
+        finish(() => resolve(addresses));
+      },
+      () => {
+        finish(() => reject(new SafeFetchError('dns_error')));
+      },
+    );
+  });
+}
+
 async function resolveTarget(
   url: URL,
   resolver: DnsResolver,
+  timeoutMs: number,
 ): Promise<{ address: string; family: 4 | 6 }> {
   const hostname = url.hostname;
   if (hostname === 'localhost' || hostname.endsWith('.localhost')) {
@@ -189,12 +242,7 @@ async function resolveTarget(
     return { address: literal, family: addressFamily(literal) };
   }
 
-  let addresses: string[];
-  try {
-    addresses = await resolver(hostname);
-  } catch {
-    throw new SafeFetchError('dns_error');
-  }
+  const addresses = await resolveWithinTimeout(resolver, hostname, timeoutMs);
   if (!Array.isArray(addresses) || addresses.length === 0) {
     throw new SafeFetchError('dns_error');
   }
@@ -212,6 +260,7 @@ function performRequest(
   family: 4 | 6,
   transport: SafeTransport,
   options: ResolvedFetchOptions,
+  timeoutMs: number,
 ): Promise<SafeFetchResult> {
   const isHttps = url.protocol === 'https:';
 
@@ -392,7 +441,7 @@ function performRequest(
 
     totalTimer = setTimeout(() => {
       fail('timeout');
-    }, options.timeoutMs);
+    }, timeoutMs);
 
     const headers: Record<string, string> = {
       Accept: '*/*',
@@ -489,12 +538,28 @@ export function createSafeFetcher(
     let redirectCount = 0;
 
     for (;;) {
+      const hopStartedAt = Date.now();
       const url = parseFetchUrl(currentInput);
       const initialForHop = initialOrigin ?? url.origin;
       initialOrigin = initialForHop;
 
-      const { address, family } = await resolveTarget(url, resolver);
-      const result = await performRequest(url, address, family, transport, resolvedOptions);
+      // timeoutMs covers the entire hop: DNS resolution plus the transport request.
+      const dnsBudgetMs = resolvedOptions.timeoutMs - (Date.now() - hopStartedAt);
+      const { address, family } = await resolveTarget(url, resolver, dnsBudgetMs);
+
+      const remainingTimeoutMs = resolvedOptions.timeoutMs - (Date.now() - hopStartedAt);
+      if (remainingTimeoutMs <= 0) {
+        throw new SafeFetchError('timeout');
+      }
+
+      const result = await performRequest(
+        url,
+        address,
+        family,
+        transport,
+        resolvedOptions,
+        remainingTimeoutMs,
+      );
 
       if (
         resolvedOptions.redirect !== 'follow' ||

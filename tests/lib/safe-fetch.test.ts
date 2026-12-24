@@ -845,6 +845,91 @@ describe('timeouts', () => {
     });
     expect(result.status).toBe(200);
   });
+
+  it('bounds DNS resolution by timeoutMs and rejects without calling transport when the resolver never settles', async () => {
+    const { fetcher, requests } = createHarness({
+      resolver: () => new Promise<string[]>(() => {}),
+      onRequest: () => {},
+    });
+
+    await expect(
+      fetcher('https://example.com/', { maxBytes: 1024, timeoutMs: 30 }),
+    ).rejects.toMatchObject({ name: 'SafeFetchError', code: 'timeout' });
+    expect(requests).toHaveLength(0);
+  });
+
+  it('ignores a resolver that resolves after the hop timeout and never calls transport', async () => {
+    let resolveLate: ((addresses: string[]) => void) | undefined;
+    const late = new Promise<string[]>((resolve) => {
+      resolveLate = resolve;
+    });
+    const { fetcher, requests } = createHarness({
+      resolver: () => late,
+      onRequest: () => {},
+    });
+
+    await expect(
+      fetcher('https://example.com/', { maxBytes: 1024, timeoutMs: 30 }),
+    ).rejects.toMatchObject({ name: 'SafeFetchError', code: 'timeout' });
+    resolveLate?.([PUBLIC_IPV4]);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(requests).toHaveLength(0);
+  });
+
+  it('ignores a resolver that rejects after the hop timeout without an unhandled rejection', async () => {
+    let rejectLate: ((error: Error) => void) | undefined;
+    const late = new Promise<string[]>((_resolve, reject) => {
+      rejectLate = reject;
+    });
+    const { fetcher, requests } = createHarness({
+      resolver: () => late,
+      onRequest: () => {},
+    });
+
+    await expect(
+      fetcher('https://example.com/', { maxBytes: 1024, timeoutMs: 30 }),
+    ).rejects.toMatchObject({ name: 'SafeFetchError', code: 'timeout' });
+    rejectLate?.(new Error('late DNS failure'));
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(requests).toHaveLength(0);
+  });
+
+  it('counts DNS time against the same hop budget as the transport request', async () => {
+    const { fetcher, requests } = createHarness({
+      resolver: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        return [PUBLIC_IPV4];
+      },
+      onRequest: ({ respond }) => {
+        setTimeout(() => respond(createFakeResponse({ status: 200 })), 50);
+      },
+    });
+
+    await expect(
+      fetcher('https://example.com/', { maxBytes: 1024, timeoutMs: 80 }),
+    ).rejects.toMatchObject({ name: 'SafeFetchError', code: 'timeout' });
+    expect(requests).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  });
+
+  it('succeeds when DNS and the response both fit inside the hop budget', async () => {
+    const { fetcher, requests } = createHarness({
+      resolver: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return [PUBLIC_IPV4];
+      },
+      onRequest: ({ respond }) => {
+        setTimeout(() => respond(createFakeResponse({ status: 200 })), 10);
+      },
+    });
+
+    const result = await fetcher('https://example.com/', {
+      maxBytes: 1024,
+      timeoutMs: 200,
+    });
+    expect(result.status).toBe(200);
+    expect(requests).toHaveLength(1);
+  });
 });
 
 describe('error classification', () => {
