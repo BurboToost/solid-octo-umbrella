@@ -13,6 +13,14 @@ Indie and “vibe-coded” websites ship fast, often without a security review. 
 - **Plain language** — every finding explains what was found, why it matters, and how to fix it, with honest confidence levels.
 - **Free to run** — Railway Free service + Neon free Postgres; no paid add-ons, no cron, no Redis.
 
+## Development
+
+```powershell
+npm install
+npm run dev
+npm test
+```
+
 ## Documentation
 
 - [Design document](docs/superpowers/specs/2026-12-24-website-vulnerability-scanner-design.md) — approved design: goals, safety rules, architecture, checks, data model, UI, testing, and deployment.
