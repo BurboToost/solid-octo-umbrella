@@ -67,8 +67,13 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+const VERIFY_ID = '00000000-0000-4000-8000-000000000001';
+const VERIFIED_SITE_ID = '00000000-0000-4000-8000-000000000002';
+const NEW_VERIFY_ID = '00000000-0000-4000-8000-000000000003';
+const MISSING_VERIFY_ID = '00000000-0000-4000-8000-000000000004';
+
 const pendingVerification: PendingVerificationDto = {
-  id: 'abc',
+  id: VERIFY_ID,
   status: 'pending',
   origin: 'https://example.com',
   filePath: '/.well-known/site-scan-verify.txt',
@@ -77,7 +82,7 @@ const pendingVerification: PendingVerificationDto = {
 };
 
 const verifiedVerification: VerifiedVerificationDto = {
-  id: 'abc',
+  id: VERIFY_ID,
   status: 'verified',
   origin: 'https://example.com',
   verifiedUntil: '2027-01-23T10:00:00.000Z',
@@ -105,7 +110,7 @@ describe('HomeForm', () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse(
         {
-          id: 'abc',
+          id: VERIFY_ID,
           status: 'pending',
           origin: 'https://example.com',
           filePath: '/.well-known/site-scan-verify.txt',
@@ -122,7 +127,9 @@ describe('HomeForm', () => {
     await user.type(input, 'example.com');
     await user.click(screen.getByRole('button', { name: 'Continue' }));
 
-    await waitFor(() => expect(push).toHaveBeenCalledWith('/verify/abc'));
+    await waitFor(() =>
+      expect(push).toHaveBeenCalledWith(`/verify/${VERIFY_ID}`),
+    );
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith('/api/verifications', {
       method: 'POST',
@@ -136,7 +143,7 @@ describe('HomeForm', () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse(
         {
-          id: 'verified-id',
+          id: VERIFIED_SITE_ID,
           status: 'verified',
           origin: 'https://example.com',
           verifiedUntil: '2027-01-23T10:00:00.000Z',
@@ -149,7 +156,9 @@ describe('HomeForm', () => {
     await user.type(screen.getByLabelText('Website address'), 'example.com');
     await user.click(screen.getByRole('button', { name: 'Continue' }));
 
-    await waitFor(() => expect(push).toHaveBeenCalledWith('/verify/verified-id'));
+    await waitFor(() =>
+      expect(push).toHaveBeenCalledWith(`/verify/${VERIFIED_SITE_ID}`),
+    );
   });
 
   it('shows the server message when the request is rejected', async () => {
@@ -231,9 +240,14 @@ describe('HomeForm', () => {
     expect(busyButton).toBeDisabled();
 
     pending.resolve(
-      jsonResponse({ id: 'abc', status: 'pending', origin: 'https://example.com' }, 201),
+      jsonResponse(
+        { id: VERIFY_ID, status: 'pending', origin: 'https://example.com' },
+        201,
+      ),
     );
-    await waitFor(() => expect(push).toHaveBeenCalledWith('/verify/abc'));
+    await waitFor(() =>
+      expect(push).toHaveBeenCalledWith(`/verify/${VERIFY_ID}`),
+    );
   });
 });
 
@@ -319,7 +333,7 @@ describe('VerifyPanel (pending)', () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse({
         verified: true,
-        id: 'abc',
+        id: VERIFY_ID,
         origin: 'https://example.com',
         verifiedUntil: '2027-01-23T10:00:00.000Z',
       }),
@@ -330,7 +344,7 @@ describe('VerifyPanel (pending)', () => {
 
     await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith('/api/verifications/abc/check', {
+    expect(fetchMock).toHaveBeenCalledWith(`/api/verifications/${VERIFY_ID}/check`, {
       method: 'POST',
     });
     expect(push).not.toHaveBeenCalled();
@@ -541,7 +555,7 @@ describe('VerifyPanel (pending)', () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse(
         {
-          id: 'new-id',
+          id: NEW_VERIFY_ID,
           status: 'pending',
           origin: 'https://example.com',
           filePath: '/.well-known/site-scan-verify.txt',
@@ -555,7 +569,9 @@ describe('VerifyPanel (pending)', () => {
 
     await user.click(screen.getByRole('button', { name: 'Start over' }));
 
-    await waitFor(() => expect(push).toHaveBeenCalledWith('/verify/new-id'));
+    await waitFor(() =>
+      expect(push).toHaveBeenCalledWith(`/verify/${NEW_VERIFY_ID}`),
+    );
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith('/api/verifications', {
@@ -672,7 +688,7 @@ describe('Verify page', () => {
     });
 
     const element = await VerifyPage({
-      params: Promise.resolve({ id: 'abc' }),
+      params: Promise.resolve({ id: VERIFY_ID }),
     });
     render(element);
 
@@ -682,7 +698,7 @@ describe('Verify page', () => {
       getForSession: ReturnType<typeof vi.fn>;
     };
     expect(service.getForSession).toHaveBeenCalledWith({
-      id: 'abc',
+      id: VERIFY_ID,
       sessionSecret: 'session-secret',
     });
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
@@ -700,14 +716,14 @@ describe('Verify page', () => {
     });
 
     await expect(
-      VerifyPage({ params: Promise.resolve({ id: 'missing' }) }),
+      VerifyPage({ params: Promise.resolve({ id: MISSING_VERIFY_ID }) }),
     ).rejects.toThrow('NEXT_NOT_FOUND');
 
     const service = getVerificationService.mock.results[0]!.value as {
       getForSession: ReturnType<typeof vi.fn>;
     };
     expect(service.getForSession).toHaveBeenCalledWith({
-      id: 'missing',
+      id: MISSING_VERIFY_ID,
       sessionSecret: undefined,
     });
     expect(notFound).toHaveBeenCalledTimes(1);

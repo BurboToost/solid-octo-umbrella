@@ -99,11 +99,16 @@ export class DrizzleVerificationRepository implements VerificationRepository {
     return row ? toRecord(row) : null;
   }
 
-  async releaseCheck(id: string): Promise<void> {
+  async releaseCheck(id: string, leaseUntil: Date): Promise<void> {
     await this.db
       .update(verifications)
       .set({ checkInFlightUntil: null })
-      .where(eq(verifications.id, id));
+      .where(
+        and(
+          eq(verifications.id, id),
+          eq(verifications.checkInFlightUntil, leaseUntil),
+        ),
+      );
   }
 
   async markVerified(

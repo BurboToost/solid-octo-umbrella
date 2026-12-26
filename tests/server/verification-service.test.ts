@@ -43,6 +43,8 @@ const SESSION_HASH = hashSessionSecret(SESSION_SECRET);
 const PENDING_EXPIRES_AT = new Date(NOW.getTime() + PENDING_TTL_MS);
 const VERIFIED_EXPIRES_AT = new Date(NOW.getTime() + VERIFIED_TTL_MS);
 const CHALLENGE_KEY = (id: string) => hmacSha256(SECRET, `challenge:${id}`, 'hex');
+const uuidFor = (n: number) =>
+  `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
 class InMemoryVerificationRepository implements VerificationRepository {
   private readonly records = new Map<string, VerificationRecord>();
@@ -51,7 +53,7 @@ class InMemoryVerificationRepository implements VerificationRepository {
   readonly findByIdCalls: string[] = [];
   readonly insertCalls: VerificationRecord[] = [];
   readonly tryClaimCalls: Array<{ id: string; now: Date; leaseUntil: Date }> = [];
-  readonly releaseCalls: string[] = [];
+  readonly releaseCalls: Array<{ id: string; leaseUntil: Date }> = [];
   readonly markVerifiedCalls: Array<{ id: string; verifiedAt: Date; expiresAt: Date }> = [];
 
   get recordCount(): number {
@@ -137,10 +139,10 @@ class InMemoryVerificationRepository implements VerificationRepository {
     return this.clone(record);
   }
 
-  async releaseCheck(id: string): Promise<void> {
-    this.releaseCalls.push(id);
+  async releaseCheck(id: string, leaseUntil: Date): Promise<void> {
+    this.releaseCalls.push({ id, leaseUntil });
     const record = this.records.get(id);
-    if (record) {
+    if (record && record.checkInFlightUntil?.getTime() === leaseUntil.getTime()) {
       record.checkInFlightUntil = null;
     }
   }
@@ -281,7 +283,7 @@ function setup(
   const newIdCalls: string[] = [];
   const newId = () => {
     idCounter += 1;
-    const id = `id-${idCounter}`;
+    const id = uuidFor(idCounter);
     newIdCalls.push(id);
     return id;
   };
@@ -344,7 +346,7 @@ describe('verification service constants', () => {
     }).toEqual({
       PENDING_TTL_MS: 86_400_000,
       VERIFIED_TTL_MS: 2_592_000_000,
-      CHECK_LEASE_MS: 15_000,
+      CHECK_LEASE_MS: 30_000,
       VERIFY_TIMEOUT_MS: 10_000,
       VERIFY_CONNECT_TIMEOUT_MS: 5_000,
       VERIFY_MAX_BYTES: 1024,
@@ -367,9 +369,9 @@ describe('create', () => {
       startOver: false,
     });
 
-    const token = deriveVerificationToken(SECRET, 'id-1');
+    const token = deriveVerificationToken(SECRET, uuidFor(1));
     const expectedRecord: VerificationRecord = {
-      id: 'id-1',
+      id: uuidFor(1),
       origin: 'https://example.com',
       sessionHash: SESSION_HASH,
       status: 'pending',
@@ -398,8 +400,8 @@ describe('create', () => {
         now: NOW,
       },
     ]);
-    expect(newIdCalls).toEqual(['id-1']);
-    await expect(repo.findById('id-1')).resolves.toEqual(expectedRecord);
+    expect(newIdCalls).toEqual([uuidFor(1)]);
+    await expect(repo.findById(uuidFor(1))).resolves.toEqual(expectedRecord);
   });
 
   it('returns the existing pending challenge without inserting or consuming create budget', async () => {
@@ -425,7 +427,7 @@ describe('create', () => {
     expect(repo.insertCalls).toHaveLength(1);
     expect(repo.deletePendingCalls).toHaveLength(0);
     expect(rateLimitStore.increments).toHaveLength(incrementsAfterFirst);
-    expect(newIdCalls).toEqual(['id-1']);
+    expect(newIdCalls).toEqual([uuidFor(1)]);
   });
 
   it('replaces the pending challenge when startOver is true', async () => {
@@ -441,11 +443,11 @@ describe('create', () => {
       startOver: true,
     });
 
-    const secondToken = deriveVerificationToken(SECRET, 'id-2');
+    const secondToken = deriveVerificationToken(SECRET, uuidFor(2));
     expect(second).toEqual({
       status: 'pending',
       record: {
-        id: 'id-2',
+        id: uuidFor(2),
         origin: 'https://example.com',
         sessionHash: SESSION_HASH,
         status: 'pending',
@@ -461,11 +463,11 @@ describe('create', () => {
     expect(repo.deletePendingCalls).toEqual([
       { sessionHash: SESSION_HASH, origin: 'https://example.com' },
     ]);
-    expect(repo.insertCalls.map((record) => record.id)).toEqual(['id-1', 'id-2']);
+    expect(repo.insertCalls.map((record) => record.id)).toEqual([uuidFor(1), uuidFor(2)]);
     expect(rateLimitStore.increments).toHaveLength(2);
-    expect(newIdCalls).toEqual(['id-1', 'id-2']);
-    await expect(repo.findById('id-1')).resolves.toBeNull();
-    await expect(repo.findById('id-2')).resolves.toMatchObject({ id: 'id-2' });
+    expect(newIdCalls).toEqual([uuidFor(1), uuidFor(2)]);
+    await expect(repo.findById(uuidFor(1))).resolves.toBeNull();
+    await expect(repo.findById(uuidFor(2))).resolves.toMatchObject({ id: uuidFor(2) });
   });
 
   it('returns an active verified record without inserting or consuming create budget', async () => {
@@ -473,7 +475,7 @@ describe('create', () => {
       responseResult(500),
     );
     const verified: VerificationRecord = {
-      id: 'verified-1',
+      id: uuidFor(101),
       origin: 'https://example.com',
       sessionHash: SESSION_HASH,
       status: 'verified',
@@ -484,7 +486,7 @@ describe('create', () => {
     };
     const pending: VerificationRecord = {
       ...verified,
-      id: 'pending-1',
+      id: uuidFor(102),
       status: 'pending',
       verifiedAt: null,
     };
@@ -574,16 +576,16 @@ describe('create', () => {
           increment.action === 'verification_create' && increment.keyHash === IP_HASH,
       ),
     ).toBe(true);
-    await expect(repo.findById('id-11')).resolves.toBeNull();
+    await expect(repo.findById(uuidFor(11))).resolves.toBeNull();
   });
 });
 
 describe('check', () => {
   it('returns not_found for a missing challenge or wrong session without fetching or consuming budget', async () => {
-    const { service, repo, rateLimitStore, calls } = setup(async () => successFor('id-1'));
+    const { service, repo, rateLimitStore, calls } = setup(async () => successFor(uuidFor(1)));
 
     await expect(
-      service.check({ id: 'missing', sessionHash: SESSION_HASH, ipHash: IP_HASH }),
+      service.check({ id: uuidFor(900), sessionHash: SESSION_HASH, ipHash: IP_HASH }),
     ).resolves.toEqual({ status: 'not_found' });
     expect(repo.tryClaimCalls).toHaveLength(0);
     expect(rateLimitStore.increments).toHaveLength(0);
@@ -603,10 +605,35 @@ describe('check', () => {
     expect(repo.tryClaimCalls).toHaveLength(0);
     expect(repo.releaseCalls).toHaveLength(0);
     expect(rateLimitStore.increments).toHaveLength(incrementsAfterCreate);
-    await expect(repo.findById('id-1')).resolves.toMatchObject({
+    await expect(repo.findById(uuidFor(1))).resolves.toMatchObject({
       status: 'pending',
       checkInFlightUntil: null,
     });
+  });
+
+  it('returns not_found for malformed challenge ids without touching the repository, limits, or fetcher', async () => {
+    const { service, repo, rateLimitStore, calls } = setup(async () =>
+      responseResult(500),
+    );
+    const malformedIds = [
+      'not-a-uuid',
+      'abc',
+      '00000000000040008000000000000001',
+      '00000000-0000-4000-8000-00000000000g',
+      '00000000-0000-4000-8000-000000000001-extra',
+    ];
+
+    for (const id of malformedIds) {
+      await expect(
+        service.check({ id, sessionHash: SESSION_HASH, ipHash: IP_HASH }),
+      ).resolves.toEqual({ status: 'not_found' });
+    }
+
+    expect(repo.findByIdCalls).toHaveLength(0);
+    expect(repo.tryClaimCalls).toHaveLength(0);
+    expect(repo.releaseCalls).toHaveLength(0);
+    expect(rateLimitStore.increments).toHaveLength(0);
+    expect(calls).toHaveLength(0);
   });
 
   const fetchErrorCases: Array<[SafeFetchErrorCode, VerificationFailureReason]> = [
@@ -643,11 +670,13 @@ describe('check', () => {
       expect(calls[0].url).toBe(`https://example.com${VERIFY_FILE_PATH}`);
       expect(rateLimitStore.countFor('verification_check_ip', IP_HASH)).toBe(1);
       expect(
-        rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY('id-1')),
+        rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY(uuidFor(1))),
       ).toBe(1);
       expect(repo.markVerifiedCalls).toHaveLength(0);
-      expect(repo.releaseCalls).toEqual(['id-1']);
-      await expect(repo.findById('id-1')).resolves.toMatchObject({
+      expect(repo.releaseCalls).toEqual([
+        { id: uuidFor(1), leaseUntil: new Date(NOW.getTime() + CHECK_LEASE_MS) },
+      ]);
+      await expect(repo.findById(uuidFor(1))).resolves.toMatchObject({
         status: 'pending',
         checkInFlightUntil: null,
       });
@@ -672,7 +701,7 @@ describe('check', () => {
       await createPendingChallenge(service);
 
       const result = await service.check({
-        id: 'id-1',
+        id: uuidFor(1),
         sessionHash: SESSION_HASH,
         ipHash: IP_HASH,
       });
@@ -683,19 +712,21 @@ describe('check', () => {
       expect(calls).toHaveLength(1);
       expect(rateLimitStore.countFor('verification_check_ip', IP_HASH)).toBe(1);
       expect(
-        rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY('id-1')),
+        rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY(uuidFor(1))),
       ).toBe(1);
-      await expect(repo.findById('id-1')).resolves.toMatchObject({
+      await expect(repo.findById(uuidFor(1))).resolves.toMatchObject({
         status: 'pending',
         checkInFlightUntil: null,
       });
       expect(repo.markVerifiedCalls).toHaveLength(0);
-      expect(repo.releaseCalls).toEqual(['id-1']);
+      expect(repo.releaseCalls).toEqual([
+        { id: uuidFor(1), leaseUntil: new Date(NOW.getTime() + CHECK_LEASE_MS) },
+      ]);
     },
   );
 
   it('rejects 200 responses whose body does not exactly match the verification file', async () => {
-    const token = deriveVerificationToken(SECRET, 'id-1');
+    const token = deriveVerificationToken(SECRET, uuidFor(1));
     const bodyFactories: Array<() => string> = [
       () => 'site-scan-verify=wrong',
       () => '',
@@ -713,7 +744,7 @@ describe('check', () => {
       await createPendingChallenge(service);
 
       const result = await service.check({
-        id: 'id-1',
+        id: uuidFor(1),
         sessionHash: SESSION_HASH,
         ipHash: IP_HASH,
       });
@@ -724,11 +755,13 @@ describe('check', () => {
       expect(calls).toHaveLength(1);
       expect(rateLimitStore.countFor('verification_check_ip', IP_HASH)).toBe(1);
       expect(
-        rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY('id-1')),
+        rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY(uuidFor(1))),
       ).toBe(1);
       expect(repo.markVerifiedCalls).toHaveLength(0);
-      expect(repo.releaseCalls).toEqual(['id-1']);
-      await expect(repo.findById('id-1')).resolves.toMatchObject({
+      expect(repo.releaseCalls).toEqual([
+        { id: uuidFor(1), leaseUntil: new Date(NOW.getTime() + CHECK_LEASE_MS) },
+      ]);
+      await expect(repo.findById(uuidFor(1))).resolves.toMatchObject({
         status: 'pending',
         checkInFlightUntil: null,
       });
@@ -736,7 +769,7 @@ describe('check', () => {
   });
 
   it('verifies a trimmed matching body with bounded fetch options and is idempotent afterwards', async () => {
-    const token = deriveVerificationToken(SECRET, 'id-1');
+    const token = deriveVerificationToken(SECRET, uuidFor(1));
     const { service, repo, rateLimitStore, calls } = setup(async () =>
       responseResult(200, `  site-scan-verify=${token}\r\n`),
     );
@@ -744,7 +777,7 @@ describe('check', () => {
     expect(pending.fileContent).toBe(`site-scan-verify=${token}\n`);
 
     const result = await service.check({
-      id: 'id-1',
+      id: uuidFor(1),
       sessionHash: SESSION_HASH,
       ipHash: IP_HASH,
     });
@@ -771,25 +804,27 @@ describe('check', () => {
       },
     ]);
     expect(repo.tryClaimCalls).toEqual([
-      { id: 'id-1', now: NOW, leaseUntil: new Date(NOW.getTime() + CHECK_LEASE_MS) },
+      { id: uuidFor(1), now: NOW, leaseUntil: new Date(NOW.getTime() + CHECK_LEASE_MS) },
     ]);
     expect(repo.markVerifiedCalls).toEqual([
       {
-        id: 'id-1',
+        id: uuidFor(1),
         verifiedAt: NOW,
         expiresAt: VERIFIED_EXPIRES_AT,
       },
     ]);
-    expect(repo.releaseCalls).toEqual(['id-1']);
-    await expect(repo.findById('id-1')).resolves.toEqual(verifiedRecord);
+    expect(repo.releaseCalls).toEqual([
+      { id: uuidFor(1), leaseUntil: new Date(NOW.getTime() + CHECK_LEASE_MS) },
+    ]);
+    await expect(repo.findById(uuidFor(1))).resolves.toEqual(verifiedRecord);
     expect(rateLimitStore.countFor('verification_check_ip', IP_HASH)).toBe(1);
     expect(
-      rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY('id-1')),
+      rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY(uuidFor(1))),
     ).toBe(1);
 
     const incrementsBeforeSecondCheck = rateLimitStore.increments.length;
     const second = await service.check({
-      id: 'id-1',
+      id: uuidFor(1),
       sessionHash: SESSION_HASH,
       ipHash: IP_HASH,
     });
@@ -806,12 +841,14 @@ describe('check', () => {
     await createPendingChallenge(service);
 
     await expect(
-      service.check({ id: 'id-1', sessionHash: SESSION_HASH, ipHash: IP_HASH }),
+      service.check({ id: uuidFor(1), sessionHash: SESSION_HASH, ipHash: IP_HASH }),
     ).rejects.toThrow('unexpected fetch failure');
 
     expect(calls).toHaveLength(1);
-    expect(repo.releaseCalls).toEqual(['id-1']);
-    await expect(repo.findById('id-1')).resolves.toMatchObject({
+    expect(repo.releaseCalls).toEqual([
+      { id: uuidFor(1), leaseUntil: new Date(NOW.getTime() + CHECK_LEASE_MS) },
+    ]);
+    await expect(repo.findById(uuidFor(1))).resolves.toMatchObject({
       status: 'pending',
       checkInFlightUntil: null,
     });
@@ -827,10 +864,10 @@ describe('check', () => {
   it('returns expired for expired pending or verified records without fetching, claiming, or charging limits', async () => {
     for (const status of ['pending', 'verified'] as const) {
       const { service, repo, rateLimitStore, calls } = setup(async () =>
-        successFor('exp-1'),
+        successFor(uuidFor(201)),
       );
       const record: VerificationRecord = {
-        id: 'exp-1',
+        id: uuidFor(201),
         origin: 'https://example.com',
         sessionHash: SESSION_HASH,
         status,
@@ -842,14 +879,14 @@ describe('check', () => {
       repo.seed(record);
 
       await expect(
-        service.check({ id: 'exp-1', sessionHash: SESSION_HASH, ipHash: IP_HASH }),
+        service.check({ id: uuidFor(201), sessionHash: SESSION_HASH, ipHash: IP_HASH }),
       ).resolves.toEqual({ status: 'expired' });
 
       expect(calls).toHaveLength(0);
       expect(repo.tryClaimCalls).toHaveLength(0);
       expect(repo.releaseCalls).toHaveLength(0);
       expect(rateLimitStore.increments).toHaveLength(0);
-      await expect(repo.findById('exp-1')).resolves.toEqual(record);
+      await expect(repo.findById(uuidFor(201))).resolves.toEqual(record);
     }
   });
 
@@ -858,19 +895,19 @@ describe('check', () => {
     const { service, repo, rateLimitStore, calls } = setup(async () => gate.promise);
     const pending = await createPendingChallenge(service);
 
-    const first = service.check({ id: 'id-1', sessionHash: SESSION_HASH, ipHash: IP_HASH });
+    const first = service.check({ id: uuidFor(1), sessionHash: SESSION_HASH, ipHash: IP_HASH });
     await flushMicrotasks();
     expect(calls).toHaveLength(1);
     expect(repo.tryClaimCalls).toEqual([
-      { id: 'id-1', now: NOW, leaseUntil: new Date(NOW.getTime() + CHECK_LEASE_MS) },
+      { id: uuidFor(1), now: NOW, leaseUntil: new Date(NOW.getTime() + CHECK_LEASE_MS) },
     ]);
     expect(rateLimitStore.countFor('verification_check_ip', IP_HASH)).toBe(1);
     expect(
-      rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY('id-1')),
+      rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY(uuidFor(1))),
     ).toBe(1);
 
     const second = await service.check({
-      id: 'id-1',
+      id: uuidFor(1),
       sessionHash: SESSION_HASH,
       ipHash: IP_HASH,
     });
@@ -879,10 +916,10 @@ describe('check', () => {
     expect(repo.tryClaimCalls).toHaveLength(2);
     expect(rateLimitStore.countFor('verification_check_ip', IP_HASH)).toBe(1);
     expect(
-      rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY('id-1')),
+      rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY(uuidFor(1))),
     ).toBe(1);
 
-    gate.resolve(successFor('id-1'));
+    gate.resolve(successFor(uuidFor(1)));
     const firstResult = await first;
     const verifiedRecord: VerificationRecord = {
       ...pending.record,
@@ -893,10 +930,12 @@ describe('check', () => {
     };
     expect(firstResult).toEqual({ status: 'verified', record: verifiedRecord });
     expect(calls).toHaveLength(1);
-    expect(repo.releaseCalls).toEqual(['id-1']);
+    expect(repo.releaseCalls).toEqual([
+      { id: uuidFor(1), leaseUntil: new Date(NOW.getTime() + CHECK_LEASE_MS) },
+    ]);
 
     await expect(
-      service.check({ id: 'id-1', sessionHash: SESSION_HASH, ipHash: IP_HASH }),
+      service.check({ id: uuidFor(1), sessionHash: SESSION_HASH, ipHash: IP_HASH }),
     ).resolves.toEqual({ status: 'verified', record: verifiedRecord });
     expect(calls).toHaveLength(1);
   });
@@ -906,23 +945,206 @@ describe('check', () => {
     const { service, repo, semaphore, calls } = setup(async () => gate.promise);
     await createPendingChallenge(service);
 
-    const running = service.check({ id: 'id-1', sessionHash: SESSION_HASH, ipHash: IP_HASH });
+    const running = service.check({ id: uuidFor(1), sessionHash: SESSION_HASH, ipHash: IP_HASH });
     await flushMicrotasks();
     expect(calls).toHaveLength(1);
 
     await repo.deleteExpired(new Date(PENDING_EXPIRES_AT.getTime() + 1));
-    gate.resolve(successFor('id-1'));
+    gate.resolve(successFor(uuidFor(1)));
 
     await expect(running).resolves.toEqual({ status: 'expired' });
     expect(repo.markVerifiedCalls).toHaveLength(1);
-    expect(repo.releaseCalls).toEqual(['id-1']);
-    await expect(repo.findById('id-1')).resolves.toBeNull();
+    expect(repo.releaseCalls).toEqual([
+      { id: uuidFor(1), leaseUntil: new Date(NOW.getTime() + CHECK_LEASE_MS) },
+    ]);
+    await expect(repo.findById(uuidFor(1))).resolves.toBeNull();
 
     const slotOne = await semaphore.acquire(0);
     const slotTwo = await semaphore.acquire(0);
     expect(slotOne && slotTwo).toBeTruthy();
     slotOne?.();
     slotTwo?.();
+  });
+
+  it('returns expired when the challenge expires while the fetch is in flight', async () => {
+    let clock = NOW;
+    const gate = deferred<SafeFetchResult>();
+    const { service, repo, calls } = setup(async () => gate.promise, {
+      now: () => clock,
+    });
+    const record: VerificationRecord = {
+      id: uuidFor(401),
+      origin: 'https://example.com',
+      sessionHash: SESSION_HASH,
+      status: 'pending',
+      createdAt: NOW,
+      expiresAt: new Date(NOW.getTime() + 1_000),
+      verifiedAt: null,
+      checkInFlightUntil: null,
+    };
+    repo.seed(record);
+
+    const running = service.check({
+      id: record.id,
+      sessionHash: SESSION_HASH,
+      ipHash: IP_HASH,
+    });
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1);
+    expect(repo.tryClaimCalls).toEqual([
+      {
+        id: record.id,
+        now: NOW,
+        leaseUntil: new Date(NOW.getTime() + CHECK_LEASE_MS),
+      },
+    ]);
+
+    clock = new Date(NOW.getTime() + 2_000);
+    gate.resolve(successFor(record.id));
+
+    await expect(running).resolves.toEqual({ status: 'expired' });
+    expect(calls).toHaveLength(1);
+    expect(repo.markVerifiedCalls).toEqual([
+      {
+        id: record.id,
+        verifiedAt: new Date(NOW.getTime() + 2_000),
+        expiresAt: new Date(NOW.getTime() + 2_000 + VERIFIED_TTL_MS),
+      },
+    ]);
+    await expect(repo.findById(record.id)).resolves.toEqual(record);
+    expect(repo.releaseCalls).toEqual([
+      {
+        id: record.id,
+        leaseUntil: new Date(NOW.getTime() + CHECK_LEASE_MS),
+      },
+    ]);
+  });
+
+  it('keeps the lease for the worst-case hold beyond the old 15s window', async () => {
+    let clock = NOW;
+    const gate = deferred<SafeFetchResult>();
+    const { service, repo, rateLimitStore, calls } = setup(async () => gate.promise, {
+      now: () => clock,
+    });
+    await createPendingChallenge(service);
+    const leaseUntil = new Date(NOW.getTime() + CHECK_LEASE_MS);
+
+    const first = service.check({
+      id: uuidFor(1),
+      sessionHash: SESSION_HASH,
+      ipHash: IP_HASH,
+    });
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1);
+    expect(repo.tryClaimCalls).toEqual([
+      { id: uuidFor(1), now: NOW, leaseUntil },
+    ]);
+
+    clock = new Date(NOW.getTime() + 20_000);
+    await expect(
+      service.check({
+        id: uuidFor(1),
+        sessionHash: SESSION_HASH,
+        ipHash: IP_HASH,
+      }),
+    ).resolves.toEqual({ status: 'in_progress' });
+    expect(calls).toHaveLength(1);
+    expect(repo.tryClaimCalls).toHaveLength(2);
+    expect(rateLimitStore.countFor('verification_check_ip', IP_HASH)).toBe(1);
+    expect(
+      rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY(uuidFor(1))),
+    ).toBe(1);
+
+    gate.resolve(successFor(uuidFor(1)));
+    await expect(first).resolves.toMatchObject({
+      status: 'verified',
+      record: {
+        id: uuidFor(1),
+        status: 'verified',
+        verifiedAt: new Date(NOW.getTime() + 20_000),
+        expiresAt: new Date(NOW.getTime() + 20_000 + VERIFIED_TTL_MS),
+        checkInFlightUntil: null,
+      },
+    });
+    expect(calls).toHaveLength(1);
+    await expect(repo.findById(uuidFor(1))).resolves.toMatchObject({
+      status: 'verified',
+      checkInFlightUntil: null,
+    });
+  });
+
+  it('does not release a newer lease when a stale check finishes after its lease expired', async () => {
+    let clock = NOW;
+    const gates: Deferred<SafeFetchResult>[] = [];
+    const { service, repo, rateLimitStore, calls } = setup(
+      async () => {
+        const gate = deferred<SafeFetchResult>();
+        gates.push(gate);
+        return gate.promise;
+      },
+      { now: () => clock },
+    );
+    await createPendingChallenge(service);
+    const firstLease = new Date(NOW.getTime() + CHECK_LEASE_MS);
+
+    const first = service.check({
+      id: uuidFor(1),
+      sessionHash: SESSION_HASH,
+      ipHash: IP_HASH,
+    });
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1);
+    expect(gates).toHaveLength(1);
+
+    clock = new Date(NOW.getTime() + CHECK_LEASE_MS + 1);
+    const secondLease = new Date(clock.getTime() + CHECK_LEASE_MS);
+    const second = service.check({
+      id: uuidFor(1),
+      sessionHash: SESSION_HASH,
+      ipHash: IP_HASH,
+    });
+    await flushMicrotasks();
+    expect(calls).toHaveLength(2);
+    expect(gates).toHaveLength(2);
+    expect(repo.tryClaimCalls).toEqual([
+      { id: uuidFor(1), now: NOW, leaseUntil: firstLease },
+      { id: uuidFor(1), now: clock, leaseUntil: secondLease },
+    ]);
+
+    gates[0].reject(new SafeFetchError('network_error'));
+    await expect(first).resolves.toEqual({ status: 'failed', reason: 'unreachable' });
+    await expect(repo.findById(uuidFor(1))).resolves.toMatchObject({
+      status: 'pending',
+      checkInFlightUntil: secondLease,
+    });
+
+    await expect(
+      service.check({
+        id: uuidFor(1),
+        sessionHash: SESSION_HASH,
+        ipHash: IP_HASH,
+      }),
+    ).resolves.toEqual({ status: 'in_progress' });
+    expect(calls).toHaveLength(2);
+    expect(gates).toHaveLength(2);
+    expect(rateLimitStore.countFor('verification_check_ip', IP_HASH)).toBe(2);
+    expect(
+      rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY(uuidFor(1))),
+    ).toBe(2);
+
+    gates[1].resolve(successFor(uuidFor(1)));
+    await expect(second).resolves.toMatchObject({
+      status: 'verified',
+      record: { id: uuidFor(1), status: 'verified', checkInFlightUntil: null },
+    });
+    expect(repo.releaseCalls).toEqual([
+      { id: uuidFor(1), leaseUntil: firstLease },
+      { id: uuidFor(1), leaseUntil: secondLease },
+    ]);
+    await expect(repo.findById(uuidFor(1))).resolves.toMatchObject({
+      status: 'verified',
+      checkInFlightUntil: null,
+    });
   });
 
   it('allows 10 failed checks per challenge per hour and rate limits the 11th with Retry-After 3600', async () => {
@@ -933,28 +1155,28 @@ describe('check', () => {
 
     for (let attempt = 1; attempt <= 10; attempt += 1) {
       await expect(
-        service.check({ id: 'id-1', sessionHash: SESSION_HASH, ipHash: IP_HASH }),
+        service.check({ id: uuidFor(1), sessionHash: SESSION_HASH, ipHash: IP_HASH }),
       ).resolves.toEqual({ status: 'failed', reason: 'http_error' });
     }
 
     expect(calls).toHaveLength(10);
-    expect(rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY('id-1'))).toBe(
+    expect(rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY(uuidFor(1)))).toBe(
       10,
     );
 
     await expect(
-      service.check({ id: 'id-1', sessionHash: SESSION_HASH, ipHash: IP_HASH }),
+      service.check({ id: uuidFor(1), sessionHash: SESSION_HASH, ipHash: IP_HASH }),
     ).resolves.toEqual({ status: 'rate_limited', retryAfterSeconds: 3600 });
 
     expect(calls).toHaveLength(10);
     expect(rateLimitStore.countFor('verification_check_ip', IP_HASH)).toBe(11);
-    expect(rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY('id-1'))).toBe(
+    expect(rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY(uuidFor(1)))).toBe(
       11,
     );
     expect(
       rateLimitStore.increments
         .filter((increment) => increment.action === 'verification_check_challenge')
-        .every((increment) => increment.keyHash === CHALLENGE_KEY('id-1')),
+        .every((increment) => increment.keyHash === CHALLENGE_KEY(uuidFor(1))),
     ).toBe(true);
     expect(
       rateLimitStore.increments
@@ -962,7 +1184,7 @@ describe('check', () => {
         .every((increment) => increment.keyHash === IP_HASH),
     ).toBe(true);
     expect(repo.releaseCalls).toHaveLength(11);
-    await expect(repo.findById('id-1')).resolves.toMatchObject({
+    await expect(repo.findById(uuidFor(1))).resolves.toMatchObject({
       status: 'pending',
       checkInFlightUntil: null,
     });
@@ -976,7 +1198,7 @@ describe('check', () => {
     await createPendingChallenge(service, { url: 'https://two.example' });
     await createPendingChallenge(service, { url: 'https://three.example' });
 
-    for (const id of ['id-1', 'id-2', 'id-3']) {
+    for (const id of [uuidFor(1), uuidFor(2), uuidFor(3)]) {
       for (let attempt = 1; attempt <= 10; attempt += 1) {
         await expect(
           service.check({ id, sessionHash: SESSION_HASH, ipHash: IP_HASH }),
@@ -986,22 +1208,22 @@ describe('check', () => {
 
     expect(calls).toHaveLength(30);
     expect(rateLimitStore.countFor('verification_check_ip', IP_HASH)).toBe(30);
-    expect(rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY('id-1'))).toBe(
+    expect(rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY(uuidFor(1)))).toBe(
       10,
     );
 
     await expect(
-      service.check({ id: 'id-1', sessionHash: SESSION_HASH, ipHash: IP_HASH }),
+      service.check({ id: uuidFor(1), sessionHash: SESSION_HASH, ipHash: IP_HASH }),
     ).resolves.toEqual({ status: 'rate_limited', retryAfterSeconds: 3600 });
 
     expect(calls).toHaveLength(30);
     expect(rateLimitStore.countFor('verification_check_ip', IP_HASH)).toBe(31);
     // The IP limit short-circuits before the challenge bucket is touched.
-    expect(rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY('id-1'))).toBe(
+    expect(rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY(uuidFor(1)))).toBe(
       10,
     );
     expect(repo.releaseCalls).toHaveLength(31);
-    await expect(repo.findById('id-1')).resolves.toMatchObject({
+    await expect(repo.findById(uuidFor(1))).resolves.toMatchObject({
       status: 'pending',
       checkInFlightUntil: null,
     });
@@ -1009,7 +1231,7 @@ describe('check', () => {
 
   it('returns busy with retryAfterSeconds 5 after the semaphore wait times out and releases its lease', async () => {
     const { service, repo, rateLimitStore, semaphore, calls } = setup(async () =>
-      successFor('id-1'),
+      successFor(uuidFor(1)),
     );
     await createPendingChallenge(service);
     const holdOne = await semaphore.acquire(0);
@@ -1020,7 +1242,7 @@ describe('check', () => {
     vi.useFakeTimers();
     try {
       const checking = service.check({
-        id: 'id-1',
+        id: uuidFor(1),
         sessionHash: SESSION_HASH,
         ipHash: IP_HASH,
       });
@@ -1035,12 +1257,14 @@ describe('check', () => {
 
     expect(calls).toHaveLength(0);
     expect(repo.tryClaimCalls).toHaveLength(1);
-    expect(repo.releaseCalls).toEqual(['id-1']);
+    expect(repo.releaseCalls).toEqual([
+      { id: uuidFor(1), leaseUntil: new Date(NOW.getTime() + CHECK_LEASE_MS) },
+    ]);
     expect(rateLimitStore.countFor('verification_check_ip', IP_HASH)).toBe(1);
     expect(
-      rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY('id-1')),
+      rateLimitStore.countFor('verification_check_challenge', CHALLENGE_KEY(uuidFor(1))),
     ).toBe(1);
-    await expect(repo.findById('id-1')).resolves.toMatchObject({
+    await expect(repo.findById(uuidFor(1))).resolves.toMatchObject({
       status: 'pending',
       checkInFlightUntil: null,
     });
@@ -1058,19 +1282,19 @@ describe('check', () => {
     await createPendingChallenge(service, { url: 'https://three.example' });
 
     const urlForId: Record<string, string> = {
-      'id-1': `https://one.example${VERIFY_FILE_PATH}`,
-      'id-2': `https://two.example${VERIFY_FILE_PATH}`,
-      'id-3': `https://three.example${VERIFY_FILE_PATH}`,
+      [uuidFor(1)]: `https://one.example${VERIFY_FILE_PATH}`,
+      [uuidFor(2)]: `https://two.example${VERIFY_FILE_PATH}`,
+      [uuidFor(3)]: `https://three.example${VERIFY_FILE_PATH}`,
     };
     const idForUrl = new Map(Object.entries(urlForId).map(([id, url]) => [url, id]));
 
-    const first = service.check({ id: 'id-1', sessionHash: SESSION_HASH, ipHash: IP_HASH });
-    const second = service.check({ id: 'id-2', sessionHash: SESSION_HASH, ipHash: IP_HASH });
-    const third = service.check({ id: 'id-3', sessionHash: SESSION_HASH, ipHash: IP_HASH });
+    const first = service.check({ id: uuidFor(1), sessionHash: SESSION_HASH, ipHash: IP_HASH });
+    const second = service.check({ id: uuidFor(2), sessionHash: SESSION_HASH, ipHash: IP_HASH });
+    const third = service.check({ id: uuidFor(3), sessionHash: SESSION_HASH, ipHash: IP_HASH });
     await flushMicrotasks();
 
     expect(calls).toHaveLength(2);
-    expect([...gates.keys()].sort()).toEqual([urlForId['id-1'], urlForId['id-2']].sort());
+    expect([...gates.keys()].sort()).toEqual([urlForId[uuidFor(1)], urlForId[uuidFor(2)]].sort());
     // All three checks consumed both rate-limit buckets before waiting on the semaphore.
     expect(rateLimitStore.countFor('verification_check_ip', IP_HASH)).toBe(3);
     expect(
@@ -1088,26 +1312,28 @@ describe('check', () => {
       gate.resolve(successFor(id));
     };
 
-    resolveGate(urlForId['id-1']);
+    resolveGate(urlForId[uuidFor(1)]);
     await expect(first).resolves.toMatchObject({ status: 'verified' });
     await flushMicrotasks();
     expect(calls).toHaveLength(3);
-    expect(gates.has(urlForId['id-3'])).toBe(true);
-    expect(calls.map((call) => call.url)).toContain(urlForId['id-3']);
+    expect(gates.has(urlForId[uuidFor(3)])).toBe(true);
+    expect(calls.map((call) => call.url)).toContain(urlForId[uuidFor(3)]);
 
-    resolveGate(urlForId['id-2']);
-    resolveGate(urlForId['id-3']);
+    resolveGate(urlForId[uuidFor(2)]);
+    resolveGate(urlForId[uuidFor(3)]);
     await expect(second).resolves.toMatchObject({ status: 'verified' });
     await expect(third).resolves.toMatchObject({ status: 'verified' });
 
     expect(calls.map((call) => call.url).sort()).toEqual(Object.values(urlForId).sort());
-    for (const id of ['id-1', 'id-2', 'id-3']) {
+    for (const id of [uuidFor(1), uuidFor(2), uuidFor(3)]) {
       await expect(repo.findById(id)).resolves.toMatchObject({
         status: 'verified',
         checkInFlightUntil: null,
       });
     }
-    expect(repo.releaseCalls.sort()).toEqual(['id-1', 'id-2', 'id-3']);
+    expect(repo.releaseCalls.map((call) => call.id).sort()).toEqual(
+      [uuidFor(1), uuidFor(2), uuidFor(3)].sort(),
+    );
 
     const slotOne = await semaphore.acquire(0);
     const slotTwo = await semaphore.acquire(0);
@@ -1124,16 +1350,16 @@ describe('getForSession', () => {
     const incrementsBeforeLookup = rateLimitStore.increments.length;
 
     const result = await service.getForSession({
-      id: 'id-1',
+      id: uuidFor(1),
       sessionSecret: SESSION_SECRET,
     });
 
     expect(result).toEqual({
-      id: 'id-1',
+      id: uuidFor(1),
       status: 'pending',
       origin: 'https://example.com',
       filePath: '/.well-known/site-scan-verify.txt',
-      fileContent: `site-scan-verify=${deriveVerificationToken(SECRET, 'id-1')}\n`,
+      fileContent: `site-scan-verify=${deriveVerificationToken(SECRET, uuidFor(1))}\n`,
       expiresAt: '2026-12-25T10:00:00.000Z',
     });
     expect(calls).toHaveLength(0);
@@ -1141,17 +1367,17 @@ describe('getForSession', () => {
   });
 
   it('returns the verified DTO with verifiedUntil after a successful check', async () => {
-    const { service, calls } = setup(async () => successFor('id-1'));
+    const { service, calls } = setup(async () => successFor(uuidFor(1)));
     await createPendingChallenge(service);
-    await service.check({ id: 'id-1', sessionHash: SESSION_HASH, ipHash: IP_HASH });
+    await service.check({ id: uuidFor(1), sessionHash: SESSION_HASH, ipHash: IP_HASH });
 
     const result = await service.getForSession({
-      id: 'id-1',
+      id: uuidFor(1),
       sessionSecret: SESSION_SECRET,
     });
 
     expect(result).toEqual({
-      id: 'id-1',
+      id: uuidFor(1),
       status: 'verified',
       origin: 'https://example.com',
       verifiedUntil: '2027-01-23T10:00:00.000Z',
@@ -1164,26 +1390,26 @@ describe('getForSession', () => {
     await createPendingChallenge(service);
 
     await expect(
-      service.getForSession({ id: 'id-1', sessionSecret: OTHER_SESSION_SECRET }),
+      service.getForSession({ id: uuidFor(1), sessionSecret: OTHER_SESSION_SECRET }),
     ).resolves.toBeNull();
     await expect(
-      service.getForSession({ id: 'id-1', sessionSecret: deriveVerificationToken(SECRET, 'id-1') }),
+      service.getForSession({ id: uuidFor(1), sessionSecret: deriveVerificationToken(SECRET, uuidFor(1)) }),
     ).resolves.toBeNull();
     await expect(
-      service.getForSession({ id: 'missing', sessionSecret: SESSION_SECRET }),
+      service.getForSession({ id: uuidFor(901), sessionSecret: SESSION_SECRET }),
     ).resolves.toBeNull();
 
     const findByIdCallsBeforeMalformed = repo.findByIdCalls.length;
     for (const malformed of ['', 'short', 'A'.repeat(42), 'A'.repeat(44), '!'.repeat(43)]) {
       await expect(
-        service.getForSession({ id: 'id-1', sessionSecret: malformed }),
+        service.getForSession({ id: uuidFor(1), sessionSecret: malformed }),
       ).resolves.toBeNull();
     }
-    await expect(service.getForSession({ id: 'id-1' })).resolves.toBeNull();
+    await expect(service.getForSession({ id: uuidFor(1) })).resolves.toBeNull();
     expect(repo.findByIdCalls).toHaveLength(findByIdCallsBeforeMalformed);
 
     const expiredPending: VerificationRecord = {
-      id: 'expired-pending',
+      id: uuidFor(301),
       origin: 'https://example.com',
       sessionHash: SESSION_HASH,
       status: 'pending',
@@ -1194,7 +1420,7 @@ describe('getForSession', () => {
     };
     const expiredVerified: VerificationRecord = {
       ...expiredPending,
-      id: 'expired-verified',
+      id: uuidFor(302),
       status: 'verified',
       verifiedAt: new Date(NOW.getTime() - 1_000),
       expiresAt: new Date(NOW.getTime() - 1),
@@ -1203,13 +1429,32 @@ describe('getForSession', () => {
     repo.seed(expiredVerified);
 
     await expect(
-      service.getForSession({ id: 'expired-pending', sessionSecret: SESSION_SECRET }),
+      service.getForSession({ id: uuidFor(301), sessionSecret: SESSION_SECRET }),
     ).resolves.toBeNull();
     await expect(
-      service.getForSession({ id: 'expired-verified', sessionSecret: SESSION_SECRET }),
+      service.getForSession({ id: uuidFor(302), sessionSecret: SESSION_SECRET }),
     ).resolves.toBeNull();
 
     expect(calls).toHaveLength(0);
     expect(rateLimitStore.increments).toHaveLength(1);
+  });
+
+  it('returns null for malformed challenge ids with a plausible session secret without touching the repository', async () => {
+    const { service, repo, calls } = setup(async () => responseResult(500));
+    const malformedIds = [
+      'not-a-uuid',
+      'abc',
+      '00000000000040008000000000000001',
+      '00000000-0000-4000-8000-00000000000g',
+    ];
+
+    for (const id of malformedIds) {
+      await expect(
+        service.getForSession({ id, sessionSecret: SESSION_SECRET }),
+      ).resolves.toBeNull();
+    }
+
+    expect(repo.findByIdCalls).toHaveLength(0);
+    expect(calls).toHaveLength(0);
   });
 });

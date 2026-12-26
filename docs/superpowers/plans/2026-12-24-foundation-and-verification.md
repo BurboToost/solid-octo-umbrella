@@ -377,7 +377,7 @@ Run: `npm test -- tests/lib/token.test.ts tests/server/session.test.ts tests/ser
 - Produces: `createDatabase(connectionString: string): Database`; tables `verifications` (`id uuid pk`, `origin text`, `session_hash text`, `status text check in ('pending','verified')`, `created_at`, `expires_at`, `verified_at nullable`, `check_in_flight_until nullable`; indexes on `(session_hash, origin, status)` and `expires_at`) and `rate_limit_buckets` (`key_hash text`, `action text`, `window_start timestamptz`, `count integer`, composite PK on all three; index on `window_start`).
 - `DrizzleVerificationRepository implements VerificationRepository` (constructor takes `Database`).
 - `DrizzleRateLimitStore implements RateLimitStore`: `increment` = single `INSERT ... ON CONFLICT (key_hash, action, window_start) DO UPDATE SET count = rate_limit_buckets.count + 1 RETURNING count`; `deleteOlderThan(cutoff)` deletes buckets with `window_start < cutoff`.
-- Domain types and repository interface live in `src/server/verification/types.ts` (created in Task 6); this task imports them. `VerificationRepository` methods: `deleteExpired(now)`, `deletePending(sessionHash, origin)`, `findActivePending(sessionHash, origin, now)`, `findActiveVerified(sessionHash, origin, now)`, `findById(id)`, `insert(record)`, `tryClaimCheck(id, now, leaseUntil)`, `releaseCheck(id)`, `markVerified(id, verifiedAt, expiresAt)`.
+- Domain types and repository interface live in `src/server/verification/types.ts` (created in Task 6); this task imports them. `VerificationRepository` methods: `deleteExpired(now)`, `deletePending(sessionHash, origin)`, `findActivePending(sessionHash, origin, now)`, `findActiveVerified(sessionHash, origin, now)`, `findById(id)`, `insert(record)`, `tryClaimCheck(id, now, leaseUntil)`, `releaseCheck(id, leaseUntil)`, `markVerified(id, verifiedAt, expiresAt)`.
 
 - [ ] **Step 1: Define `VerificationRecord` and `VerificationRepository` in `src/server/verification/types.ts`**
 
@@ -387,7 +387,7 @@ Run: `npm test -- tests/lib/token.test.ts tests/server/session.test.ts tests/ser
 
 `tests/db/repositories.test.ts`: `const describeDb = process.env.TEST_DATABASE_URL ? describe : describe.skip;`. Inside, build `db = createDatabase(process.env.TEST_DATABASE_URL!)`, `beforeEach` deletes `rateLimitBuckets` then `verifications`. Tests:
 - insert → `findById` returns the same fields; `findActivePending` ignores rows with `expiresAt <= now`; `findActiveVerified` returns only verified rows.
-- `tryClaimCheck` succeeds once; a second claim while lease is active returns `null`; claiming after lease expiry succeeds; `releaseCheck` makes it claimable again.
+- `tryClaimCheck` succeeds once; a second claim while lease is active returns `null`; claiming after lease expiry succeeds; `releaseCheck(id, leaseUntil)` makes it claimable again only when both id and current lease match (a stale lease does not clear a newer holder); releasing a missing row is a no-op.
 - `markVerified` changes status and expiry only while pending and unexpired; returns `null` for expired/missing rows.
 - `deletePending` removes only that session+origin pending row; `deleteExpired` removes expired rows.
 - `DrizzleRateLimitStore.increment` twice for the same key returns 1 then 2; `deleteOlderThan` removes only older windows.
@@ -403,7 +403,7 @@ Run: `npm test -- tests/db/repositories.test.ts` (skipped without env). With a N
 - `drizzle.config.ts`: `defineConfig({ schema: './src/db/schema.ts', out: './drizzle', dialect: 'postgresql', dbCredentials: { url: process.env.DATABASE_URL ?? 'postgresql://placeholder/placeholder' } })`.
 - `migrate.ts`: async `main()` reads `process.env.DATABASE_URL` (throw if missing), calls `migrate(drizzle(neon(url)), { migrationsFolder: './drizzle' })` from `drizzle-orm/neon-http/migrator`, logs `"migrations applied"`, exits non-zero on error.
 - Generate migration: `npm run db:generate`; commit the generated `drizzle/` folder.
-- Repositories: `findActivePending` / `findActiveVerified` filter status, session hash, origin, `expiresAt > now`, order newest first, limit 1. `tryClaimCheck` is one conditional `UPDATE ... SET check_in_flight_until = leaseUntil WHERE id = id AND status = 'pending' AND expires_at > now AND (check_in_flight_until IS NULL OR check_in_flight_until <= now) RETURNING *`; `releaseCheck` sets lease null by id; `markVerified` conditionally updates pending rows with `expiresAt > verifiedAt`, sets `status='verified'`, `verifiedAt`, `expiresAt`, clears lease, returns the row or `null`. All timestamps pass through as JS `Date` (`timestamp(..., { withTimezone: true, mode: 'date' })`).
+- Repositories: `findActivePending` / `findActiveVerified` filter status, session hash, origin, `expiresAt > now`, order newest first, limit 1. `tryClaimCheck` is one conditional `UPDATE ... SET check_in_flight_until = leaseUntil WHERE id = id AND status = 'pending' AND expires_at > now AND (check_in_flight_until IS NULL OR check_in_flight_until <= now) RETURNING *`; `releaseCheck(id, leaseUntil)` sets lease null only when `id = id AND check_in_flight_until = leaseUntil` (stale releases are no-ops and missing rows are handled gracefully); `markVerified` conditionally updates pending rows with `expiresAt > verifiedAt`, sets `status='verified'`, `verifiedAt`, `expiresAt`, clears lease, returns the row or `null`. All timestamps pass through as JS `Date` (`timestamp(..., { withTimezone: true, mode: 'date' })`).
 
 - [ ] **Step 5: Run tests, typecheck, commit**
 
@@ -418,7 +418,7 @@ Run: `npm test -- tests/db/repositories.test.ts` and `npm run typecheck` (PASS).
 - Test: `tests/server/verification-service.test.ts` (use in-memory implementations of `VerificationRepository`, `RateLimitStore`, and fake `SafeFetcher`; no network or DB)
 
 **Interfaces:**
-- Constants: `PENDING_TTL_MS = 86_400_000`, `VERIFIED_TTL_MS = 2_592_000_000`, `CHECK_LEASE_MS = 15_000`, `VERIFY_TIMEOUT_MS = 10_000`, `VERIFY_CONNECT_TIMEOUT_MS = 5_000`, `VERIFY_MAX_BYTES = 1024`, `VERIFY_BUSY_WAIT_MS = 10_000`, `VERIFY_SEMAPHORE_LIMIT = 2`.
+- Constants: `PENDING_TTL_MS = 86_400_000`, `VERIFIED_TTL_MS = 2_592_000_000`, `CHECK_LEASE_MS = 30_000`, `VERIFY_TIMEOUT_MS = 10_000`, `VERIFY_CONNECT_TIMEOUT_MS = 5_000`, `VERIFY_MAX_BYTES = 1024`, `VERIFY_BUSY_WAIT_MS = 10_000`, `VERIFY_SEMAPHORE_LIMIT = 2`.
 - `createVerificationService(deps: { repo; rateLimitStore; fetcher: SafeFetcher; semaphore: Semaphore; appSecret: string; now?: () => Date; newId?: () => string }): VerificationService`.
 - `VerificationService`:
   - `create({ url, sessionHash, ipHash, startOver }): Promise<CreateVerificationResult>` where result is `{ status: 'pending'; record; fileContent: string; created: boolean } | { status: 'verified'; record } | { status: 'invalid_url'; code: OriginErrorCode } | { status: 'rate_limited'; retryAfterSeconds: number }`.
@@ -428,18 +428,19 @@ Run: `npm test -- tests/db/repositories.test.ts` and `npm run typecheck` (PASS).
 - [ ] **Step 1: Write failing tests**
 
 ```ts
-// Core flow (in-memory repo, fixed clock 2026-12-24T10:00:00Z, deterministic newId 'id-1')
+// Core flow (in-memory repo, fixed clock 2026-12-24T10:00:00Z, deterministic newId '00000000-0000-4000-8000-000000000001')
 const created = await service.create({ url: 'https://example.com/a?b=1', sessionHash, ipHash, startOver: false });
 expect(created).toMatchObject({ status: 'pending', created: true });
-const token = deriveVerificationToken(SECRET, 'id-1');
+const token = deriveVerificationToken(SECRET, '00000000-0000-4000-8000-000000000001');
 expect(created.fileContent).toBe(`site-scan-verify=${token}\n`);
 // second create with same session/origin/startOver:false returns the same pending record (created:false), no new rate hit
 // create again with startOver:true: deletes old pending, creates a new id/token (created:true)
 // create for a session with an active verified row returns status 'verified' and inserts nothing
 
-// Wrong session / public token copy:
-await expect(service.check({ id: 'id-1', sessionHash: hashSessionSecret('wrong'), ipHash })).resolves.toEqual({ status: 'not_found' });
+// Wrong session / public token copy / malformed challenge id:
+await expect(service.check({ id: '00000000-0000-4000-8000-000000000001', sessionHash: hashSessionSecret('wrong'), ipHash })).resolves.toEqual({ status: 'not_found' });
 expect(fetcher.calls).toHaveLength(0);
+// A non-canonical UUID id (e.g. 'not-a-uuid', 'abc', uuid without hyphens) returns not_found before any repo/fetcher/rate call; getForSession returns null without repo access.
 
 // Hostile / failing verification responses (each must return failed with the mapped reason, no content echoed):
 // fetcher throws SafeFetchError('response_too_large') -> { status:'failed', reason:'file_too_large' }
@@ -449,12 +450,15 @@ expect(fetcher.calls).toHaveLength(0);
 // fetcher resolves status 200 body "site-scan-verify=wrong" -> 'content_mismatch'
 // fetcher resolves status 200 body `  site-scan-verify=${token}\r\n` -> { status:'verified' }
 // successful fetch options: URL `${origin}${VERIFY_FILE_PATH}`, maxBytes 1024, timeoutMs 10000, connectTimeoutMs 5000, redirect 'manual'
-// verified record: status 'verified', verifiedAt = now, expiresAt = now + 30 days; second check is idempotent and fetcher.calls stays length 1
+// verified record: status 'verified', verifiedAt = completedAt (now under fixed clock), expiresAt = completedAt + 30 days; second check is idempotent and fetcher.calls stays length 1
+// mid-fetch expiry: if the challenge expires during the fetch, completion-time markVerified returns null -> expired, record stays pending, lease released
 // failed attempts count: after a failed check, rate bucket count increased for both IP and challenge actions
 
 // Expiry / in-flight / limits:
 // expired pending record (expiresAt <= now) -> { status:'expired' }, no fetch, no lease taken
 // in-flight: start check with a deferred fetcher; a second concurrent check -> { status:'in_progress' }; resolve the first -> verified
+// lease covers worst-case hold: at t0 + 20_000 (past the old 15s lease, under the 30s lease) a second check is still in_progress with no second fetch/rate hit
+// stale release: after the first lease expires at t0 + 30_001 and a second check claims a new lease, the first check's failure/finally releaseCheck(oldLease) leaves the second lease intact (third check is in_progress), then the second resolves verified
 // global concurrency: Semaphore(2); start 3 checks on 3 pending challenges; only 2 fetches start until one resolves; third then starts
 // challenge limit: 10 failed checks allowed, 11th -> { status:'rate_limited', retryAfterSeconds: 3600 } and fetcher.calls has 10 entries
 // IP limit: with 3 challenges, 30 failed checks total across them allowed, 31st -> rate_limited (IP policy), no fetch
@@ -477,18 +481,18 @@ Run: `npm test -- tests/server/verification-service.test.ts` — Expected: FAIL 
 5. If `startOver`, `repo.deletePending(sessionHash, origin)`. Insert `{ id: newId(), origin, sessionHash, status: 'pending', createdAt: now, expiresAt: new Date(now.getTime() + PENDING_TTL_MS), verifiedAt: null, checkInFlightUntil: null }`. Return pending with `created: true`.
 
 `check`:
-1. `now = deps.now()`; `record = repo.findById(id)`. Missing or `!constantTimeEqual(record.sessionHash, sessionHash)` → `not_found`.
+1. Validate `id` against canonical UUID regex `/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i`; malformed → `{ status: 'not_found' }` before any repo/rate/fetcher call. Then `now = deps.now()`; `record = repo.findById(id)`. Missing or `!constantTimeEqual(record.sessionHash, sessionHash)` → `not_found`.
 2. Verified and `expiresAt > now` → `{ status: 'verified', record }` (no fetch, no rate hit). Verified or pending with `expiresAt <= now` → `expired`.
-3. `tryClaimCheck(id, now, now + CHECK_LEASE_MS)`; `null` → `in_progress`.
-4. In `try/finally` (finally: release semaphore if acquired; `repo.releaseCheck(id)`):
+3. `const leaseUntil = new Date(now.getTime() + CHECK_LEASE_MS)`; `tryClaimCheck(id, now, leaseUntil)`; `null` → `in_progress`.
+4. In `try/finally` (finally: release semaphore if acquired; `repo.releaseCheck(id, leaseUntil)` using the lease this request claimed):
    - Consume IP policy (`verification_check_ip`, key `ipHash`); if denied return `rate_limited`. Then challenge policy (`verification_check_per_challenge` action name `verification_check_challenge`, key = `hmacSha256(appSecret, 'challenge:' + id, 'hex')`); if denied return `rate_limited` (use that decision's `retryAfterSeconds`).
    - `release = await semaphore.acquire(VERIFY_BUSY_WAIT_MS)`; `null` → `{ status: 'busy', retryAfterSeconds: 5 }`.
    - `fetcher(record.origin + VERIFY_FILE_PATH, { maxBytes: VERIFY_MAX_BYTES, timeoutMs: VERIFY_TIMEOUT_MS, connectTimeoutMs: VERIFY_CONNECT_TIMEOUT_MS, redirect: 'manual', headers: { Accept: 'text/plain, */*;q=0.1' } })`.
    - 300–399 → `failed/redirected`; status ≠ 200 → `failed/http_error`; body fails `verifyFileMatches(body, deriveVerificationToken(appSecret, id))` → `failed/content_mismatch`.
-   - Otherwise `repo.markVerified(id, now, new Date(now.getTime() + VERIFIED_TTL_MS))`; `null` → `expired`; else `{ status: 'verified', record }`.
+   - After the file matches, capture completion time `completedAt = deps.now()` and call `repo.markVerified(id, completedAt, new Date(completedAt.getTime() + VERIFIED_TTL_MS))`; `null` → `expired` (so a challenge expiring during the fetch returns 410 at the handler); else `{ status: 'verified', record }`.
    - Catch `SafeFetchError` and map codes: `blocked_address→blocked_target`, `tls_error→tls_error`, `timeout→timeout`, `dns_error|network_error→unreachable`, `response_too_large→file_too_large`, anything else → `unreachable`. Rethrow non-`SafeFetchError`.
 
-`getForSession`: reject if `!isPlausibleSessionSecret(sessionSecret)`; load `repo.findById(id)`; require matching `hashSessionSecret(sessionSecret)`; return pending DTO (derived `fileContent`) or verified DTO only when not expired; otherwise `null`.
+`getForSession`: reject if `!isPlausibleSessionSecret(sessionSecret)` or `id` is not a canonical UUID (return `null` before touching the repo); load `repo.findById(id)`; require matching `hashSessionSecret(sessionSecret)`; return pending DTO (derived `fileContent`) or verified DTO only when not expired; otherwise `null`.
 
 - [ ] **Step 4: Run tests and commit**
 

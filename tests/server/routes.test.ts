@@ -21,6 +21,8 @@ import type { VerificationRecord } from '@/server/verification/types';
 const SECRET = 'test-secret-for-verification-route-tests';
 const NOW = new Date('2026-12-24T10:00:00.000Z');
 const SESSION_SECRET = 'A'.repeat(43);
+const CREATE_CHALLENGE_ID = '00000000-0000-4000-8000-000000000001';
+const CHECK_CHALLENGE_ID = '00000000-0000-4000-8000-000000000002';
 
 function stubService(overrides: Partial<VerificationService>): VerificationService {
   return {
@@ -47,7 +49,7 @@ afterEach(() => {
 describe('API route handlers', () => {
   it('POST /api/verifications exports Node dynamic config and delegates to the create handler', async () => {
     const record: VerificationRecord = {
-      id: 'challenge-1',
+      id: CREATE_CHALLENGE_ID,
       origin: 'https://example.com',
       sessionHash: 'stub-session-hash',
       status: 'pending',
@@ -100,7 +102,7 @@ describe('API route handlers', () => {
     ).toBe(SESSION_SECRET);
     const body = (await res.json()) as PendingVerificationDto;
     expect(body).toEqual({
-      id: 'challenge-1',
+      id: CREATE_CHALLENGE_ID,
       status: 'pending',
       origin: 'https://example.com',
       filePath: VERIFY_FILE_PATH,
@@ -111,7 +113,7 @@ describe('API route handlers', () => {
 
   it('POST /api/verifications/[id]/check awaits params and passes the id to the check handler', async () => {
     const record: VerificationRecord = {
-      id: 'abc123',
+      id: CHECK_CHALLENGE_ID,
       origin: 'https://example.com',
       sessionHash: 'stub-session-hash',
       status: 'verified',
@@ -141,19 +143,19 @@ describe('API route handlers', () => {
     expect(typeof route.POST).toBe('function');
 
     const request = new Request(
-      'http://localhost/api/verifications/abc123/check',
+      `http://localhost/api/verifications/${CHECK_CHALLENGE_ID}/check`,
       {
         method: 'POST',
         headers: { cookie: `${SESSION_COOKIE_NAME}=${SESSION_SECRET}` },
       },
     );
     const res = await route.POST(request, {
-      params: Promise.resolve({ id: 'abc123' }),
+      params: Promise.resolve({ id: CHECK_CHALLENGE_ID }),
     });
 
     expect(getVerificationHandlerDeps).toHaveBeenCalledTimes(1);
     expect(check).toHaveBeenCalledWith({
-      id: 'abc123',
+      id: CHECK_CHALLENGE_ID,
       sessionHash: hashSessionSecret(SESSION_SECRET),
       ipHash: hashIp(SECRET, 'unknown'),
     });
@@ -162,7 +164,7 @@ describe('API route handlers', () => {
     const body = (await res.json()) as CheckVerificationResponse;
     expect(body).toEqual({
       verified: true,
-      id: 'abc123',
+      id: CHECK_CHALLENGE_ID,
       origin: 'https://example.com',
       verifiedUntil: '2027-01-23T10:00:00.000Z',
     });

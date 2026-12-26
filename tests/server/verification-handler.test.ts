@@ -58,6 +58,8 @@ const DEFAULT_IP = '203.0.113.9';
 const SESSION_SECRET = 'A'.repeat(43);
 const OTHER_SESSION_SECRET = 'B'.repeat(43);
 const NEXT_SESSION_SECRET = 'C'.repeat(43);
+const challengeId = (n: number) =>
+  `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
 function cloneRecord(record: VerificationRecord): VerificationRecord {
   return {
@@ -145,9 +147,9 @@ class MemoryVerificationRepository implements VerificationRepository {
     return cloneRecord(record);
   }
 
-  async releaseCheck(id: string): Promise<void> {
+  async releaseCheck(id: string, leaseUntil: Date): Promise<void> {
     const record = this.records.get(id);
-    if (record) {
+    if (record && record.checkInFlightUntil?.getTime() === leaseUntil.getTime()) {
       record.checkInFlightUntil = null;
     }
   }
@@ -241,7 +243,7 @@ function setup(options: HarnessOptions = {}) {
     options.newId ??
     (() => {
       idCounter += 1;
-      return `challenge-${idCounter}`;
+      return challengeId(idCounter);
     });
   const semaphore = options.semaphore ?? new Semaphore(VERIFY_SEMAPHORE_LIMIT);
   const service = createVerificationService({
@@ -392,11 +394,11 @@ describe('handleCreateVerification', () => {
 
     const body = (await res.json()) as PendingVerificationDto;
     expect(body).toEqual({
-      id: 'challenge-1',
+      id: challengeId(1),
       status: 'pending',
       origin: 'https://example.com',
       filePath: '/.well-known/site-scan-verify.txt',
-      fileContent: `site-scan-verify=${deriveVerificationToken(SECRET, 'challenge-1')}\n`,
+      fileContent: `site-scan-verify=${deriveVerificationToken(SECRET, challengeId(1))}\n`,
       expiresAt: '2026-12-25T10:00:00.000Z',
     });
     expect(body.filePath).toBe(VERIFY_FILE_PATH);
@@ -531,11 +533,11 @@ describe('handleCreateVerification', () => {
     const secondBody = (await second.json()) as PendingVerificationDto;
     expect(secondBody.id).not.toBe(firstBody.id);
     expect(secondBody).toEqual({
-      id: 'challenge-2',
+      id: challengeId(2),
       status: 'pending',
       origin: 'https://example.com',
       filePath: VERIFY_FILE_PATH,
-      fileContent: `site-scan-verify=${deriveVerificationToken(SECRET, 'challenge-2')}\n`,
+      fileContent: `site-scan-verify=${deriveVerificationToken(SECRET, challengeId(2))}\n`,
       expiresAt: '2026-12-25T10:00:00.000Z',
     });
     expect(secondBody.fileContent).not.toBe(firstBody.fileContent);
@@ -675,7 +677,7 @@ describe('handleCreateVerification', () => {
       expectNoStoreJson(res);
       expect(res.headers.get('set-cookie'), `challenge ${index}`).toBeNull();
       const body = (await res.json()) as PendingVerificationDto;
-      expect(body.id).toBe(`challenge-${index}`);
+      expect(body.id).toBe(challengeId(index));
     }
     expect(harness.repo.count).toBe(10);
 
@@ -702,7 +704,7 @@ describe('handleCreateVerification', () => {
 
   it('returns 200 with a verified DTO when the session already verified the origin', async () => {
     const harness = setup({
-      fetchHandler: async () => matchingFile('challenge-1'),
+      fetchHandler: async () => matchingFile(challengeId(1)),
     });
     const created = await createPending(harness);
     const check = await handleCheckVerification(
@@ -714,7 +716,7 @@ describe('handleCreateVerification', () => {
     expectNoStoreJson(check);
     expect(await check.json()).toEqual({
       verified: true,
-      id: 'challenge-1',
+      id: challengeId(1),
       origin: 'https://example.com',
       verifiedUntil: VERIFIED_UNTIL,
     });
@@ -729,7 +731,7 @@ describe('handleCreateVerification', () => {
     expectNoStoreJson(again);
     expect(again.headers.get('set-cookie')).toBeNull();
     expect(await again.json()).toEqual({
-      id: 'challenge-1',
+      id: challengeId(1),
       status: 'verified',
       origin: 'https://example.com',
       verifiedUntil: VERIFIED_UNTIL,
@@ -757,7 +759,7 @@ describe('handleCheckVerification', () => {
     for (const testCase of cases) {
       const res = await handleCheckVerification(
         testCase.request,
-        'challenge-1',
+        challengeId(1),
         deps,
       );
       expect(res.status, testCase.name).toBe(404);
@@ -775,7 +777,7 @@ describe('handleCheckVerification', () => {
 
   it('returns 404 not_found for another session, a copied public token, or an unknown id without fetching', async () => {
     const harness = setup({
-      fetchHandler: async () => matchingFile('challenge-1'),
+      fetchHandler: async () => matchingFile(challengeId(1)),
     });
     const { body } = await createPending(harness);
     const token = deriveVerificationToken(SECRET, body.id);
@@ -784,7 +786,7 @@ describe('handleCheckVerification', () => {
       ['other session', body.id, OTHER_SESSION_SECRET],
       ['copied public token', body.id, token],
       ['missing cookie', body.id, ''],
-      ['unknown id', 'missing-id', SESSION_SECRET],
+      ['unknown id', challengeId(999), SESSION_SECRET],
     ];
 
     for (const [name, id, secret] of cases) {
@@ -809,6 +811,29 @@ describe('handleCheckVerification', () => {
         sessionSecret: SESSION_SECRET,
       }),
     ).resolves.toEqual(body);
+  });
+
+  it('returns 404 not_found for a malformed challenge id without repo access or fetching', async () => {
+    const harness = setup({
+      fetchHandler: async () => matchingFile(challengeId(1)),
+    });
+    const findByIdSpy = vi.spyOn(harness.repo, 'findById');
+
+    const res = await handleCheckVerification(
+      req({}, SESSION_SECRET),
+      'not-a-uuid',
+      harness.deps,
+    );
+
+    expect(res.status).toBe(404);
+    expectNoStoreJson(res);
+    expect(res.headers.get('set-cookie')).toBeNull();
+    expect(await res.json()).toEqual({
+      error: 'not_found',
+      message: 'Verification request not found.',
+    });
+    expect(harness.fetchCalls).toHaveLength(0);
+    expect(findByIdSpy).not.toHaveBeenCalled();
   });
 
   it('returns 200 failed http_error with the plain message when the file responds 404', async () => {
@@ -861,7 +886,7 @@ describe('handleCheckVerification', () => {
 
       const res = await handleCheckVerification(
         req({}, SESSION_SECRET),
-        'challenge-1',
+        challengeId(1),
         deps,
       );
 
@@ -874,7 +899,7 @@ describe('handleCheckVerification', () => {
         message: VERIFICATION_FAILURE_MESSAGES[reason],
       });
       expect(check).toHaveBeenCalledWith({
-        id: 'challenge-1',
+        id: challengeId(1),
         sessionHash: hashSessionSecret(SESSION_SECRET),
         ipHash: hashIp(SECRET, DEFAULT_IP),
       });
@@ -883,7 +908,7 @@ describe('handleCheckVerification', () => {
 
   it('verifies a matching file, returns the verified DTO, and repeats without another fetch', async () => {
     const harness = setup({
-      fetchHandler: async () => matchingFile('challenge-1'),
+      fetchHandler: async () => matchingFile(challengeId(1)),
     });
     const created = await handleCreateVerification(
       req({ url: 'https://example.com' }),
@@ -908,7 +933,7 @@ describe('handleCheckVerification', () => {
     expect(text).not.toContain('site-scan-verify');
     expect(JSON.parse(text)).toEqual({
       verified: true,
-      id: 'challenge-1',
+      id: challengeId(1),
       origin: 'https://example.com',
       verifiedUntil: VERIFIED_UNTIL,
     });
@@ -927,7 +952,7 @@ describe('handleCheckVerification', () => {
     expect(repeat.headers.get('set-cookie')).toBeNull();
     expect(await repeat.json()).toEqual({
       verified: true,
-      id: 'challenge-1',
+      id: challengeId(1),
       origin: 'https://example.com',
       verifiedUntil: VERIFIED_UNTIL,
     });
@@ -938,7 +963,7 @@ describe('handleCheckVerification', () => {
     let clock = NOW;
     const harness = setup({
       now: () => clock,
-      fetchHandler: async () => matchingFile('challenge-1'),
+      fetchHandler: async () => matchingFile(challengeId(1)),
     });
     const created = await createPending(harness);
     expect(created.body.expiresAt).toBe('2026-12-25T10:00:00.000Z');
@@ -993,13 +1018,13 @@ describe('handleCheckVerification', () => {
     expect(secondBody.message.length).toBeGreaterThan(0);
     expect(harness.fetchCalls).toHaveLength(1);
 
-    gate.resolve(matchingFile('challenge-1'));
+    gate.resolve(matchingFile(challengeId(1)));
     const firstRes = await first;
     expect(firstRes.status).toBe(200);
     expectNoStoreJson(firstRes);
     expect(await firstRes.json()).toEqual({
       verified: true,
-      id: 'challenge-1',
+      id: challengeId(1),
       origin: 'https://example.com',
       verifiedUntil: VERIFIED_UNTIL,
     });
@@ -1050,7 +1075,7 @@ describe('handleCheckVerification', () => {
     const semaphore = new Semaphore(VERIFY_SEMAPHORE_LIMIT);
     const harness = setup({
       semaphore,
-      fetchHandler: async () => matchingFile('challenge-1'),
+      fetchHandler: async () => matchingFile(challengeId(1)),
     });
     const created = await createPending(harness);
     const heldOne = await semaphore.acquire(0);
@@ -1092,7 +1117,7 @@ describe('handleCheckVerification', () => {
 
   it('returns 200 verified with the expected verifiedUntil under the fixed clock', async () => {
     const harness = setup({
-      fetchHandler: async () => matchingFile('challenge-1'),
+      fetchHandler: async () => matchingFile(challengeId(1)),
     });
     const created = await createPending(harness);
     const res = await handleCheckVerification(
@@ -1105,7 +1130,7 @@ describe('handleCheckVerification', () => {
     const body = (await res.json()) as CheckVerificationResponse;
     expect(body).toEqual({
       verified: true,
-      id: 'challenge-1',
+      id: challengeId(1),
       origin: 'https://example.com',
       verifiedUntil: '2027-01-23T10:00:00.000Z',
     });
@@ -1159,7 +1184,7 @@ describe('service interaction mapping', () => {
 
     const res = await handleCheckVerification(
       req({}, SESSION_SECRET, '198.51.100.8'),
-      'challenge-xyz',
+      challengeId(900),
       deps,
     );
 
@@ -1170,7 +1195,7 @@ describe('service interaction mapping', () => {
       message: 'Verification request not found.',
     });
     expect(check).toHaveBeenCalledWith({
-      id: 'challenge-xyz',
+      id: challengeId(900),
       sessionHash: hashSessionSecret(SESSION_SECRET),
       ipHash: hashIp(SECRET, '198.51.100.8'),
     });
@@ -1211,7 +1236,7 @@ describe('service interaction mapping', () => {
 
       const checkRes = await handleCheckVerification(
         req({}, SESSION_SECRET),
-        'challenge-1',
+        challengeId(1),
         deps,
       );
       expect(checkRes.status).toBe(429);
@@ -1239,7 +1264,7 @@ describe('service interaction mapping', () => {
 
     const res = await handleCheckVerification(
       req({}, SESSION_SECRET),
-      'challenge-1',
+      challengeId(1),
       deps,
     );
 

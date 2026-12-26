@@ -31,7 +31,7 @@ import type { VerificationRecord, VerificationRepository } from '@/server/verifi
 
 export const PENDING_TTL_MS = 86_400_000;
 export const VERIFIED_TTL_MS = 2_592_000_000;
-export const CHECK_LEASE_MS = 15_000;
+export const CHECK_LEASE_MS = 30_000;
 export const VERIFY_TIMEOUT_MS = 10_000;
 export const VERIFY_CONNECT_TIMEOUT_MS = 5_000;
 export const VERIFY_MAX_BYTES = 1024;
@@ -92,6 +92,13 @@ export interface VerificationServiceDeps {
   appSecret: string;
   now?: () => Date;
   newId?: () => string;
+}
+
+const CHALLENGE_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isValidChallengeId(id: string): boolean {
+  return CHALLENGE_ID_PATTERN.test(id);
 }
 
 function isExpired(expiresAt: Date, now: Date): boolean {
@@ -209,6 +216,9 @@ export function createVerificationService(deps: VerificationServiceDeps): Verifi
   }
 
   async function check(input: CheckVerificationInput): Promise<CheckVerificationResult> {
+    if (!isValidChallengeId(input.id)) {
+      return { status: 'not_found' };
+    }
     const currentTime = now();
     const record = await repo.findById(input.id);
     if (!record || !constantTimeEqual(record.sessionHash, input.sessionHash)) {
@@ -221,11 +231,8 @@ export function createVerificationService(deps: VerificationServiceDeps): Verifi
       return { status: 'verified', record };
     }
 
-    const claimed = await repo.tryClaimCheck(
-      input.id,
-      currentTime,
-      new Date(currentTime.getTime() + CHECK_LEASE_MS),
-    );
+    const leaseUntil = new Date(currentTime.getTime() + CHECK_LEASE_MS);
+    const claimed = await repo.tryClaimCheck(input.id, currentTime, leaseUntil);
     if (!claimed) {
       return { status: 'in_progress' };
     }
@@ -291,10 +298,11 @@ export function createVerificationService(deps: VerificationServiceDeps): Verifi
         return { status: 'failed', reason: 'content_mismatch' };
       }
 
+      const completedAt = now();
       const verified = await repo.markVerified(
         input.id,
-        currentTime,
-        new Date(currentTime.getTime() + VERIFIED_TTL_MS),
+        completedAt,
+        new Date(completedAt.getTime() + VERIFIED_TTL_MS),
       );
       if (!verified) {
         return { status: 'expired' };
@@ -304,12 +312,15 @@ export function createVerificationService(deps: VerificationServiceDeps): Verifi
       if (release) {
         release();
       }
-      await repo.releaseCheck(input.id);
+      await repo.releaseCheck(input.id, leaseUntil);
     }
   }
 
   async function getForSession(input: GetForSessionInput): Promise<VerificationDto | null> {
     if (!isPlausibleSessionSecret(input.sessionSecret)) {
+      return null;
+    }
+    if (!isValidChallengeId(input.id)) {
       return null;
     }
     const record = await repo.findById(input.id);

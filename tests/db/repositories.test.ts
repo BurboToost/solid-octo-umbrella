@@ -135,7 +135,14 @@ describeDb('Neon repositories (integration; requires TEST_DATABASE_URL)', () => 
         checkInFlightUntil: secondLease,
       });
 
-      await repo.releaseCheck(record.id);
+      // A stale lease from the previous holder must not clear the newer lease.
+      await repo.releaseCheck(record.id, leaseUntil);
+      await expect(repo.findById(record.id)).resolves.toEqual({
+        ...record,
+        checkInFlightUntil: secondLease,
+      });
+
+      await repo.releaseCheck(record.id, secondLease);
       await expect(repo.findById(record.id)).resolves.toEqual({
         ...record,
         checkInFlightUntil: null,
@@ -145,6 +152,26 @@ describeDb('Neon repositories (integration; requires TEST_DATABASE_URL)', () => 
       await expect(repo.tryClaimCheck(record.id, leaseUntil, thirdLease)).resolves.toEqual({
         ...record,
         checkInFlightUntil: thirdLease,
+      });
+    });
+
+    it('releaseCheck clears only when id and lease match and ignores missing rows', async () => {
+      const record = makeRecord();
+      await repo.insert(record);
+      const leaseUntil = new Date(now.getTime() + 30_000);
+      await repo.tryClaimCheck(record.id, now, leaseUntil);
+
+      await repo.releaseCheck(record.id, new Date(leaseUntil.getTime() + 1));
+      await expect(repo.findById(record.id)).resolves.toEqual({
+        ...record,
+        checkInFlightUntil: leaseUntil,
+      });
+
+      await repo.releaseCheck(randomUUID(), leaseUntil);
+      await repo.releaseCheck(record.id, new Date(leaseUntil));
+      await expect(repo.findById(record.id)).resolves.toEqual({
+        ...record,
+        checkInFlightUntil: null,
       });
     });
 
