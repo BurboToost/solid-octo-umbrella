@@ -37,7 +37,15 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         {children}
         <footer className="border-t border-line">
           <div className="mx-auto w-full max-w-5xl px-5 py-6 text-sm text-ink-muted sm:px-8">
-            Solid Octo Umbrella
+            Built by{" "}
+            <a
+              href="https://github.com/BurboToost"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-ink underline-offset-4 hover:text-accent hover:underline"
+            >
+              BurboToost
+            </a>
           </div>
         </footer>
       </body>

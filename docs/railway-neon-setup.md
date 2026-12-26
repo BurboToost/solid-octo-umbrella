@@ -65,7 +65,7 @@ $env:TEST_DATABASE_URL = "postgresql://user:password@ep-your-test-branch.region.
 npm test -- tests/db/repositories.test.ts
 ```
 
-Without `TEST_DATABASE_URL`, these 11 tests are reported as skipped and the rest of the suite still runs.
+Without `TEST_DATABASE_URL`, these 12 tests are reported as skipped and the rest of the suite still runs.
 
 ## 4. Run locally
 

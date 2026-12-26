@@ -1,12 +1,8 @@
 # Solid Octo Umbrella — Design
 
-- **Date:** 2026-12-24
-- **Status:** Approved
-- **Name:** Solid Octo Umbrella (`solid-octo-umbrella`)
-
 ## 1. Intent and why
 
-A personal cybersecurity project, open-ended, about 8 hours/week, zero monthly cost. The primary user is an indie or “vibe-coder” developer who can build websites quickly but is not a security expert. They enter their own website, prove they control it, and receive a plain-language, prioritized report of what is exposed and how to fix it.
+A free, public cybersecurity project for indie developers and small teams who can build websites quickly but are not security experts. They enter their own website, prove they control it, and receive a plain-language, prioritized report of what is exposed and how to fix it.
 
 **Success:** a user can verify their site and receive a useful report within a few minutes, no unauthorized scan can be started, and the app runs at $0/month.
 
@@ -33,7 +29,7 @@ A personal cybersecurity project, open-ended, about 8 hours/week, zero monthly c
 - **Stack:** Next.js App Router + TypeScript, one repo and one service, React + Tailwind, Drizzle ORM with Neon’s serverless HTTP driver (no persistent database connection while idle).
 - **Zero budget, no card:** Railway Free gives $5 usage/month, 0.5 GB RAM, 1 vCPU, one replica, and sleeps after 5–10 minutes without outbound traffic. Neon free gives 1 GB storage. No Redis, no cron, no paid add-ons.
 - **Sleep-friendly:** no idle polling or background work. The UI polls only while a scan is active. Queued jobs survive a restart; a running scan interrupted by a restart is marked interrupted.
-- **Builder:** knows HTML/CSS/JS, React, Next.js, Git, Vercel/Netlify; beginner in security; 8 h/week.
+- **Maintainer:** comfortable with HTML/CSS/JS, React, Next.js, Git, Vercel/Netlify; beginner in security; about 8 hours/week.
 - Cloudflare Workers Free was rejected (10 ms CPU and 50 subrequests per request are too tight).
 
 ## 4. Approaches considered
@@ -135,12 +131,12 @@ GitHub repo → Railway Free service running `next start` → Neon free Postgres
 
 Project-sized: roughly **60–80 hours**, about **8–10 weeks at 8 hours/week**. Each slice is demoable and tested before the next.
 
-| Slice | Outcome | Plan |
+| Slice | Outcome | Status |
 | --- | --- | --- |
-| 1. Foundation, safe fetching, verification | User can verify ownership of a site through the app | `docs/superpowers/plans/2026-12-24-foundation-and-verification.md` |
-| 2. Scan engine: crawl + starter checks | Engine returns findings for a verified origin against the local fixture | To be written after Slice 1 |
-| 3. Form probing + safety fixture | Gentle form probes with all safety tests | To be written after Slice 2 |
-| 4. Queue, reports, limits, retention | Background scans, private report links, caps and cleanup | To be written after Slice 3 |
-| 5. Full UI, browser E2E, deployment | Complete public v1 deployed on Railway + Neon | To be written after Slice 4 |
+| 1. Foundation, safe fetching, verification | User can verify ownership of a site through the app | Implemented |
+| 2. Scan engine: crawl + starter checks | Engine returns findings for a verified origin against the local fixture | Planned |
+| 3. Form probing + safety fixture | Gentle form probes with all safety tests | Planned |
+| 4. Queue, reports, limits, retention | Background scans, private report links, caps and cleanup | Planned |
+| 5. Full UI, browser E2E, deployment | Complete public v1 deployed on Railway + Neon | Planned |
 
-**Left to the builder:** product name/branding and visual design, exact library rules and severity weights within the stated categories, UI component choice, test database setup, route/schema naming, framework plumbing.
+**Left to implementation:** exact library rules and severity weights within the stated categories, UI component choice, test database setup, and route/schema naming.
