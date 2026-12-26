@@ -2,7 +2,7 @@
 
 An authorized, non-destructive website vulnerability scanner for developers who build websites but are not security experts. A user enters a public website address, proves they control it, and gets a plain-language, prioritized report of common weaknesses and how to fix them.
 
-> **Status:** Planning complete. No application code yet. Implementation starts with Plan 1 (foundation, safe fetching, and ownership verification).
+> **Status:** Plan 1 ready — the app can verify ownership of a website through a safe fetcher and signed session cookie. Scanning (Plan 2) is the next milestone.
 
 ## Why
 
@@ -15,16 +15,22 @@ Indie and “vibe-coded” websites ship fast, often without a security review. 
 
 ## Development
 
-```powershell
+```sh
 npm install
 npm run dev
 npm test
+npm run typecheck
+npm run lint
+npm run build
 ```
+
+See [Railway + Neon setup](docs/railway-neon-setup.md) for creating `.env.local`, running migrations, local verification, deployment, and the pre-launch checklist.
 
 ## Documentation
 
 - [Design document](docs/superpowers/specs/2026-12-24-website-vulnerability-scanner-design.md) — approved design: goals, safety rules, architecture, checks, data model, UI, testing, and deployment.
 - [Plan 1: Foundation, safe fetching, and verification](docs/superpowers/plans/2026-12-24-foundation-and-verification.md) — step-by-step first milestone.
+- [Railway + Neon setup](docs/railway-neon-setup.md) — database, secrets, migrations, local run, deployment, and smoke checklist.
 
 Plans for later milestones (scan engine, form probing, queue/reports, full UI and deployment) are written just before each milestone starts, once the previous one is working and tested.
 
